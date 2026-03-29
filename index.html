@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Island of the Gods</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- TITLE SCREEN -->
+    <div id="title-screen" class="screen active">
+      <h1 class="title">Island of the Gods</h1>
+      <p class="subtitle">Choose your domain</p>
+      <div class="god-grid">
+        <button class="god-card" data-god="spirit">
+          <div class="god-icon">👻</div>
+          <div class="god-name">Spirit</div>
+          <div class="god-desc">Supply troops &amp; heal allies nearby</div>
+          <div class="god-goal wants-peace">Goal: Peace</div>
+        </button>
+        <button class="god-card" data-god="water">
+          <div class="god-icon">🌊</div>
+          <div class="god-name">Water</div>
+          <div class="god-desc">Stronger near coast, tidal power</div>
+          <div class="god-goal wants-peace">Goal: Peace</div>
+        </button>
+        <button class="god-card" data-god="fire">
+          <div class="god-icon">🔥</div>
+          <div class="god-name">Fire</div>
+          <div class="god-desc">Burn damage, stronger at night</div>
+          <div class="god-goal wants-peace">Goal: Peace</div>
+        </button>
+        <button class="god-card" data-god="air">
+          <div class="god-icon">🌪️</div>
+          <div class="god-name">Air</div>
+          <div class="god-desc">Fast troops, tornado storms</div>
+          <div class="god-goal wants-peace">Goal: Peace</div>
+        </button>
+        <button class="god-card" data-god="plant">
+          <div class="god-icon">🌿</div>
+          <div class="god-name">Plant</div>
+          <div class="god-desc">Troops regenerate, stronger by day</div>
+          <div class="god-goal wants-war">Goal: War</div>
+        </button>
+        <button class="god-card" data-god="electricity">
+          <div class="god-icon">⚡</div>
+          <div class="god-name">Electricity</div>
+          <div class="god-desc">Stun enemies, lightning strikes</div>
+          <div class="god-goal wants-war">Goal: War</div>
+        </button>
+      </div>
+    </div>
+
+    <!-- GOD/GODDESS CHOICE -->
+    <div id="gender-screen" class="screen">
+      <h2 class="title" style="font-size: clamp(24px, 5vw, 44px);">Are you a...</h2>
+      <div class="gender-choices">
+        <button class="gender-btn" data-gender="god">
+          <div class="gender-icon">👑</div>
+          <div class="gender-label">God</div>
+        </button>
+        <button class="gender-btn" data-gender="goddess">
+          <div class="gender-icon">✨</div>
+          <div class="gender-label">Goddess</div>
+        </button>
+      </div>
+    </div>
+
+    <!-- GAME SCREEN -->
+    <div id="game-screen" class="screen">
+      <div id="hud">
+        <div id="hud-god">
+          <span id="hud-icon"></span>
+          <span id="hud-name"></span>
+        </div>
+        <div id="hud-stats">
+          <span id="troop-count">Troops: 0</span>
+          <span id="gold-count">Gold: 0</span>
+          <span id="day-night-indicator"></span>
+          <span id="weather-indicator"></span>
+          <span id="alliance-info" style="font-size:11px;color:#aaa;"></span>
+        </div>
+        <div id="hud-timer">
+          <span id="peace-timer">Players: 0/6</span>
+        </div>
+        <button id="power-btn" class="hud-btn">Power</button>
+        <button id="shop-btn" class="hud-btn">Shop</button>
+        <button id="alliance-btn" class="hud-btn">🤝</button>
+        <button id="supply-btn" class="hidden hud-btn">👻 Supply</button>
+        <button id="chat-toggle-btn" class="hud-btn">💬</button>
+        <button id="back-btn" class="hud-btn">←</button>
+      </div>
+
+      <div id="three-container"></div>
+      <canvas id="minimap-canvas"></canvas>
+
+      <!-- TROOP SEND INDICATOR -->
+      <div id="tap-hint">WASD to move. Tap to send troops!</div>
+
+      <!-- SHOP OVERLAY -->
+      <div id="shop-overlay" class="hidden">
+        <div id="shop-modal">
+          <h2>Upgrade Shop</h2>
+          <p>Spend gold to upgrade your forces.</p>
+          <div id="shop-items"></div>
+          <button id="shop-close" class="peace-btn">Close</button>
+        </div>
+      </div>
+
+      <!-- CHAT PANEL -->
+      <div id="chat-panel" class="chat-hidden">
+        <div id="chat-header">
+          <span>War Council</span>
+          <button id="chat-close-btn">✕</button>
+        </div>
+        <div id="chat-messages"></div>
+        <div id="chat-input-area">
+          <input id="chat-input" type="text" placeholder="Say something..." maxlength="200">
+          <button id="chat-send-btn">Send</button>
+        </div>
+      </div>
+
+      <!-- PEACE MEETING OVERLAY -->
+      <div id="peace-overlay" class="hidden">
+        <div id="peace-modal">
+          <h2>👻 Spirit calls a Peace Meeting!</h2>
+          <p id="peace-message">Spirit is trying to negotiate peace among the gods.</p>
+          <div id="peace-votes"></div>
+          <div id="peace-buttons">
+            <button id="vote-peace" class="peace-btn peace-yes">Vote for Peace ✌️</button>
+            <button id="vote-war" class="peace-btn peace-no">Vote for War ⚔️</button>
+          </div>
+          <p id="peace-result" class="hidden"></p>
+          <button id="peace-close" class="peace-btn hidden">Continue</button>
+        </div>
+      </div>
+
+      <!-- SPIRIT SUPPLY OVERLAY (only when playing as Spirit) -->
+      <div id="spirit-overlay" class="hidden">
+        <div id="spirit-modal">
+          <h2>👻 Supply Troops</h2>
+          <p>Choose who to send troops to and what animal:</p>
+          <div id="spirit-god-pick">
+            <p class="pick-label">Send to:</p>
+            <div id="spirit-god-buttons"></div>
+          </div>
+          <div id="spirit-animal-pick">
+            <p class="pick-label">Animal type:</p>
+            <div id="spirit-animal-buttons"></div>
+          </div>
+          <button id="spirit-confirm-btn" class="peace-btn" disabled>Send Troops</button>
+        </div>
+      </div>
+
+
+      <!-- ALLIANCE OVERLAY -->
+      <div id="alliance-overlay" class="hidden">
+        <div style="background:linear-gradient(135deg,#1a1a2e,#16213e);border:2px solid rgba(255,255,255,0.15);border-radius:20px;padding:24px 28px;max-width:440px;width:90%;text-align:center;">
+          <h2>🤝 Alliances</h2>
+          <div id="alliance-god-buttons" style="display:flex;flex-wrap:wrap;gap:8px;margin:14px 0;justify-content:center;"></div>
+          <button id="alliance-close" class="peace-btn">Close</button>
+        </div>
+      </div>
+
+      <!-- ALLIANCE PROPOSAL OVERLAY -->
+      <div id="alliance-proposal-overlay" class="hidden">
+        <div style="background:linear-gradient(135deg,#1a1a2e,#16213e);border:2px solid rgba(255,213,79,0.3);border-radius:20px;padding:24px 28px;max-width:400px;width:90%;text-align:center;">
+          <h2>🤝 Alliance Proposal</h2>
+          <p id="alliance-proposal-text" style="color:#ccc;margin:12px 0;"></p>
+          <div style="display:flex;gap:10px;justify-content:center;">
+            <button id="alliance-accept-btn" class="peace-btn peace-yes">Accept</button>
+            <button id="alliance-decline-btn" class="peace-btn peace-no">Decline</button>
+            <button id="alliance-proposal-close" class="peace-btn">Ignore</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- WIN/LOSE OVERLAY -->
+      <div id="end-overlay" class="hidden">
+        <div id="end-modal">
+          <h2 id="end-title"></h2>
+          <p id="end-message"></p>
+          <button id="end-btn" class="peace-btn">Play Again</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
