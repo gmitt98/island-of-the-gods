@@ -233,6 +233,19 @@ let playerMeshes = {};
 let squadMeshPool = [];
 let effectMeshes = [];
 
+// Performance: shared geometries and materials for pooled objects
+const sharedGeo = {
+  squadSphere: null,
+  shadow: null,
+  cone: null,
+  particle: null,
+  battleFx: null,
+  visualFx: null,
+};
+let frameCount = 0;
+let lastCpHash = '';  // Track capture point changes
+let minimapSized = false;
+
 // Convert world coords to 3D: world X -> 3D X, world Y -> 3D Z
 function w2x(wx) { return wx - WORLD_W / 2; }
 function w2z(wy) { return wy - WORLD_H / 2; }
@@ -240,14 +253,16 @@ function w2z(wy) { return wy - WORLD_H / 2; }
 function initThreeJS() {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0d47a1);
-  scene.fog = new THREE.Fog(0x0d47a1, 2000, 4500);
+  scene.fog = new THREE.Fog(0x0d47a1, 1800, 4000);
 
-  camera = new THREE.PerspectiveCamera(50, 1, 10, 5000);
+  camera = new THREE.PerspectiveCamera(50, 1, 10, 4200);
   camera.position.set(0, 1100, 900);
   camera.lookAt(0, 0, 0);
 
-  renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  // Detect mobile/tablet for lower quality settings
+  const isMobile = /iPad|iPhone|iPod|Android/i.test(navigator.userAgent);
+  renderer = new THREE.WebGLRenderer({ antialias: !isMobile });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2));
   threeContainer.appendChild(renderer.domElement);
 
   ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -259,6 +274,13 @@ function initThreeJS() {
 
   hemiLight = new THREE.HemisphereLight(0x87ceeb, 0x3a6b35, 0.3);
   scene.add(hemiLight);
+
+  // Pre-allocate shared geometries (reused every frame)
+  sharedGeo.squadSphere = new THREE.SphereGeometry(1, 8, 6);
+  sharedGeo.shadow = new THREE.CircleGeometry(1, 8);
+  sharedGeo.cone = new THREE.ConeGeometry(3, 8, 4);
+  sharedGeo.particle = new THREE.SphereGeometry(1, 4, 3);
+  sharedGeo.battleFx = new THREE.SphereGeometry(1, 6, 4);
 
   buildOceanMesh();
   buildIslandMesh();
@@ -419,19 +441,21 @@ function buildMountainMesh() {
 
 // --- TREES ---
 function buildTreeMeshes() {
+  // Share materials and geometries across all trees
+  const trunkMat = new THREE.MeshPhongMaterial({ color: 0x795548 });
+  const darkCanopyMat = new THREE.MeshPhongMaterial({ color: 0x2e7d32, flatShading: true });
+  const lightCanopyMat = new THREE.MeshPhongMaterial({ color: 0x388e3c, flatShading: true });
+  const trunkGeo = new THREE.CylinderGeometry(1.5, 2, 1, 4);
+  const canopyGeo = new THREE.SphereGeometry(1, 5, 4);
+
   for (const tree of trees) {
-    const trunkGeo = new THREE.CylinderGeometry(1.5, 2, tree.size * 0.6, 5);
-    const trunkMat = new THREE.MeshPhongMaterial({ color: 0x795548 });
     const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+    trunk.scale.set(1, tree.size * 0.6, 1);
     trunk.position.set(w2x(tree.x), tree.size * 0.3 + 10, w2z(tree.y));
     scene.add(trunk);
 
-    const canopyGeo = new THREE.SphereGeometry(tree.size, 6, 5);
-    const canopyMat = new THREE.MeshPhongMaterial({
-      color: tree.dark ? 0x2e7d32 : 0x388e3c,
-      flatShading: true,
-    });
-    const canopy = new THREE.Mesh(canopyGeo, canopyMat);
+    const canopy = new THREE.Mesh(canopyGeo, tree.dark ? darkCanopyMat : lightCanopyMat);
+    canopy.scale.set(tree.size, tree.size, tree.size);
     canopy.position.set(w2x(tree.x), tree.size * 0.6 + 10, w2z(tree.y));
     scene.add(canopy);
 
@@ -552,13 +576,71 @@ function makeTextSprite(text, color, fontSize) {
   const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(60, 15, 1);
+  // Store canvas ref for reuse
+  sprite.userData.canvas = canvas;
+  sprite.userData.ctx = ctx;
   return sprite;
 }
 
-// Rebuild squad meshes each frame
+// Update an existing sprite's text without creating new canvas/texture/material
+function updateSpriteText(sprite, text, color, fontSize) {
+  fontSize = fontSize || 28;
+  const canvas = sprite.userData.canvas;
+  const ctx = sprite.userData.ctx;
+  if (!canvas || !ctx) return;
+  ctx.clearRect(0, 0, 256, 64);
+  ctx.font = 'bold ' + fontSize + 'px Arial';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+  ctx.lineWidth = 3;
+  ctx.strokeText(text, 128, 32);
+  ctx.fillStyle = color || '#ffffff';
+  ctx.fillText(text, 128, 32);
+  sprite.material.map.needsUpdate = true;
+}
+
+// Squad mesh pool: reuse mesh objects instead of recreating every frame
+let squadPool = [];  // { sphere, shadow, label, cone, inUse }
+let squadPoolIdx = 0;
+
+function getSquadSlot() {
+  if (squadPoolIdx < squadPool.length) {
+    const slot = squadPool[squadPoolIdx];
+    slot.sphere.visible = true;
+    slot.shadow.visible = true;
+    slot.label.visible = true;
+    slot.cone.visible = false;
+    squadPoolIdx++;
+    return slot;
+  }
+  // Create new slot
+  const sphereMat = new THREE.MeshPhongMaterial({ color: 0x888888, emissive: 0x888888, emissiveIntensity: 0.15 });
+  const sphere = new THREE.Mesh(sharedGeo.squadSphere, sphereMat);
+  scene.add(sphere);
+
+  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2 });
+  const shadow = new THREE.Mesh(sharedGeo.shadow, shadowMat);
+  shadow.rotation.x = -Math.PI / 2;
+  scene.add(shadow);
+
+  const label = makeTextSprite('', '#fff', 32);
+  scene.add(label);
+
+  const coneMat = new THREE.MeshBasicMaterial({ color: 0x888888, transparent: true, opacity: 0.7 });
+  const cone = new THREE.Mesh(sharedGeo.cone, coneMat);
+  cone.rotation.z = -Math.PI / 2;
+  cone.visible = false;
+  scene.add(cone);
+
+  const slot = { sphere, shadow, label, cone, lastLabel: '' };
+  squadPool.push(slot);
+  squadPoolIdx++;
+  return slot;
+}
+
 function updateSquadMeshes() {
-  for (const m of squadMeshPool) { scene.remove(m); }
-  squadMeshPool = [];
+  squadPoolIdx = 0;
   for (const sq of serverSquads) {
     const god = GODS[sq.owner];
     const color = god ? god.hex : 0x888888;
@@ -566,61 +648,71 @@ function updateSquadMeshes() {
     const sqElev = getElevation(sq.x, sq.y);
     const radius = 6 + Math.min(sq.count, 20) * 0.3;
     const baseY = 18 + sqElev + Math.sin(Date.now() * 0.005 + sq.x) * 2;
-    // Sphere
-    const geo = new THREE.SphereGeometry(radius, 8, 6);
-    const mat = new THREE.MeshPhongMaterial({ color, emissive: color, emissiveIntensity: 0.15 });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(w2x(sq.x), baseY, w2z(sq.y));
-    scene.add(mesh); squadMeshPool.push(mesh);
+    const slot = getSquadSlot();
+
+    // Sphere — scale instead of new geometry
+    slot.sphere.scale.set(radius, radius, radius);
+    slot.sphere.material.color.set(color);
+    slot.sphere.material.emissive.set(color);
+    slot.sphere.position.set(w2x(sq.x), baseY, w2z(sq.y));
+
     // Shadow
-    const shGeo = new THREE.CircleGeometry(8 + Math.min(sq.count, 20) * 0.4, 12);
-    const shMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2 });
-    const sh = new THREE.Mesh(shGeo, shMat);
-    sh.rotation.x = -Math.PI / 2;
-    sh.position.set(w2x(sq.x), 11 + sqElev, w2z(sq.y));
-    scene.add(sh); squadMeshPool.push(sh);
-    // Label
+    const shR = 8 + Math.min(sq.count, 20) * 0.4;
+    slot.shadow.scale.set(shR, shR, 1);
+    slot.shadow.position.set(w2x(sq.x), 11 + sqElev, w2z(sq.y));
+
+    // Label — only update texture when text changes
     const animal = ANIMALS[sq.animal];
     const labelText = (animal ? animal.icon + ' ' : '') + sq.count;
-    const label = makeTextSprite(labelText, colorStr, 32);
-    label.position.set(w2x(sq.x), baseY + radius + 12, w2z(sq.y));
-    scene.add(label); squadMeshPool.push(label);
+    if (slot.lastLabel !== labelText + colorStr) {
+      updateSpriteText(slot.label, labelText, colorStr, 32);
+      slot.lastLabel = labelText + colorStr;
+    }
+    slot.label.position.set(w2x(sq.x), baseY + radius + 12, w2z(sq.y));
+
     // Direction cone
     const dx = sq.targetX - sq.x;
     const dy = sq.targetY - sq.y;
     const dist = Math.hypot(dx, dy);
     if (dist > 10) {
       const angle = Math.atan2(dx, -dy);
-      const cGeo = new THREE.ConeGeometry(3, 8, 4);
-      const cMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 });
-      const cone = new THREE.Mesh(cGeo, cMat);
-      cone.rotation.z = -Math.PI / 2;
-      cone.rotation.y = angle;
+      slot.cone.visible = true;
+      slot.cone.material.color.set(color);
+      slot.cone.rotation.y = angle;
       const od = radius + 6;
-      cone.position.set(w2x(sq.x) + Math.sin(angle) * od, baseY, w2z(sq.y) - Math.cos(angle) * od);
-      scene.add(cone); squadMeshPool.push(cone);
+      slot.cone.position.set(w2x(sq.x) + Math.sin(angle) * od, baseY, w2z(sq.y) - Math.cos(angle) * od);
     }
+  }
+  // Hide unused pool slots
+  for (let i = squadPoolIdx; i < squadPool.length; i++) {
+    squadPool[i].sphere.visible = false;
+    squadPool[i].shadow.visible = false;
+    squadPool[i].label.visible = false;
+    squadPool[i].cone.visible = false;
   }
 }
 
 // --- CAPTURE POINT MESHES ---
+// Built once, updated only when ownership changes
 let cpMeshPool = [];
+let cpSlots = [];  // { territory, ring, pole, flag, nameLabel, bonusLabel, lastOwner }
 
-function updateCapturePointMeshes() {
+function buildCapturePointMeshes() {
   for (const m of cpMeshPool) { scene.remove(m); }
   cpMeshPool = [];
+  cpSlots = [];
   for (const cp of serverCapturePoints) {
     const oc = cp.owner && GODS[cp.owner] ? GODS[cp.owner].hex : 0x888888;
     const cpElev = getElevation(cp.x, cp.y);
     // Territory circle
-    const tGeo = new THREE.CircleGeometry(80, 24);
+    const tGeo = new THREE.CircleGeometry(80, 16);
     const tMat = new THREE.MeshBasicMaterial({ color: oc, transparent: true, opacity: cp.owner ? 0.18 : 0.08 });
     const terr = new THREE.Mesh(tGeo, tMat);
     terr.rotation.x = -Math.PI / 2;
     terr.position.set(w2x(cp.x), 11 + cpElev, w2z(cp.y));
     scene.add(terr); cpMeshPool.push(terr);
     // Border ring
-    const rGeo = new THREE.TorusGeometry(80, 2.5, 8, 32);
+    const rGeo = new THREE.TorusGeometry(80, 2.5, 6, 24);
     const rMat = new THREE.MeshBasicMaterial({ color: oc, transparent: true, opacity: 0.6 });
     const ring = new THREE.Mesh(rGeo, rMat);
     ring.rotation.x = -Math.PI / 2;
@@ -646,60 +738,93 @@ function updateCapturePointMeshes() {
     const bLabel = makeTextSprite('+' + cp.troopBonus + ' troops  +' + cp.goldBonus + ' gold', '#ffd54f', 20);
     bLabel.position.set(w2x(cp.x), 68 + cpElev, w2z(cp.y));
     scene.add(bLabel); cpMeshPool.push(bLabel);
+
+    cpSlots.push({ territory: terr, ring, flag, lastOwner: cp.owner || '' });
+  }
+}
+
+function updateCapturePointMeshes() {
+  // Hash current ownership to detect changes
+  const hash = serverCapturePoints.map(cp => cp.owner || '').join(',');
+  if (hash === lastCpHash && cpSlots.length > 0) return;
+  lastCpHash = hash;
+
+  if (cpSlots.length !== serverCapturePoints.length) {
+    buildCapturePointMeshes();
+    return;
+  }
+  // Just update colors for ownership changes
+  for (let i = 0; i < serverCapturePoints.length; i++) {
+    const cp = serverCapturePoints[i];
+    const slot = cpSlots[i];
+    const newOwner = cp.owner || '';
+    if (slot.lastOwner === newOwner) continue;
+    slot.lastOwner = newOwner;
+    const oc = cp.owner && GODS[cp.owner] ? GODS[cp.owner].hex : 0x888888;
+    slot.territory.material.color.set(oc);
+    slot.territory.material.opacity = cp.owner ? 0.18 : 0.08;
+    slot.ring.material.color.set(oc);
+    slot.flag.material.color.set(oc);
   }
 }
 
 // --- EFFECT MESHES ---
 let fxMeshPool = [];
+let fxPoolIdx = 0;
+
+function getFxMesh() {
+  if (fxPoolIdx < fxMeshPool.length) {
+    fxMeshPool[fxPoolIdx].visible = true;
+    return fxMeshPool[fxPoolIdx++];
+  }
+  const mat = new THREE.MeshBasicMaterial({ color: 0xff4444, transparent: true, opacity: 0.6 });
+  const mesh = new THREE.Mesh(sharedGeo.battleFx, mat);
+  scene.add(mesh);
+  fxMeshPool.push(mesh);
+  fxPoolIdx++;
+  return mesh;
+}
+
+const FX_COLORS = {
+  fire: 0xff4500, wave: 0x4fc3f7, tornado: 0xb0bec5,
+  lightning: 0xffd54f, shield: 0xb388ff, shield_block: 0xb388ff, overgrowth: 0x66bb6a,
+  volcano: 0xff4500, flood: 0x4fc3f7, eclipse: 0x1a1a2e, meteor: 0xff6600,
+};
 
 function updateEffectMeshes() {
-  for (const m of fxMeshPool) {
-    scene.remove(m);
-  }
-  fxMeshPool = [];
+  fxPoolIdx = 0;
 
   for (const fx of battleEffects) {
-    const geo = new THREE.SphereGeometry(10 + (1 - fx.life) * 15, 8, 6);
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xff4444,
-      transparent: true,
-      opacity: fx.life * 0.6,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = getFxMesh();
+    const s = 10 + (1 - fx.life) * 15;
+    mesh.scale.set(s, s, s);
+    mesh.material.color.set(0xff4444);
+    mesh.material.opacity = fx.life * 0.6;
     mesh.position.set(w2x(fx.x), 30 + (1 - fx.life) * 20, w2z(fx.y));
-    scene.add(mesh);
-    fxMeshPool.push(mesh);
   }
 
-  const fxColors = {
-    fire: 0xff4500, wave: 0x4fc3f7, tornado: 0xb0bec5,
-    lightning: 0xffd54f, shield: 0xb388ff, shield_block: 0xb388ff, overgrowth: 0x66bb6a,
-    volcano: 0xff4500, flood: 0x4fc3f7, eclipse: 0x1a1a2e, meteor: 0xff6600,
-  };
-
   for (const fx of visualEffects) {
-    const col = fxColors[fx.kind] || 0xffffff;
-    const size = 20 + (1 - fx.life) * 30;
-    const geo = new THREE.SphereGeometry(size, 8, 6);
-    const mat = new THREE.MeshBasicMaterial({
-      color: col,
-      transparent: true,
-      opacity: fx.life * 0.5,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = getFxMesh();
+    const s = 20 + (1 - fx.life) * 30;
+    mesh.scale.set(s, s, s);
+    mesh.material.color.set(FX_COLORS[fx.kind] || 0xffffff);
+    mesh.material.opacity = fx.life * 0.5;
     mesh.position.set(w2x(fx.x), 30 + (1 - fx.life) * 40, w2z(fx.y));
-    scene.add(mesh);
-    fxMeshPool.push(mesh);
   }
 
   for (const p of battleParticles) {
+    const mesh = getFxMesh();
     const pElev = getElevation(p.x, p.y);
-    const geo = new THREE.SphereGeometry(2 + p.life * 2, 4, 4);
-    const mat = new THREE.MeshBasicMaterial({ color: p.color, transparent: true, opacity: p.life * 0.8 });
-    const pmesh = new THREE.Mesh(geo, mat);
-    pmesh.position.set(w2x(p.x), 18 + pElev + (1 - p.life) * 20, w2z(p.y));
-    scene.add(pmesh);
-    fxMeshPool.push(pmesh);
+    const s = 2 + p.life * 2;
+    mesh.scale.set(s, s, s);
+    mesh.material.color.set(p.color);
+    mesh.material.opacity = p.life * 0.8;
+    mesh.position.set(w2x(p.x), 18 + pElev + (1 - p.life) * 20, w2z(p.y));
+  }
+
+  // Hide unused pool meshes
+  for (let i = fxPoolIdx; i < fxMeshPool.length; i++) {
+    fxMeshPool[i].visible = false;
   }
 }
 
@@ -898,10 +1023,14 @@ function updateVisualEffects() {
 function drawMinimap() {
   const mw = 150;
   const mh = 150;
-  const dpr = window.devicePixelRatio || 1;
-  minimapCanvas.width = mw * dpr;
-  minimapCanvas.height = mh * dpr;
-  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Only resize canvas once (reallocating every frame is expensive)
+  if (!minimapSized) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    minimapCanvas.width = mw * dpr;
+    minimapCanvas.height = mh * dpr;
+    mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    minimapSized = true;
+  }
 
   mctx.fillStyle = "#0d47a1";
   mctx.fillRect(0, 0, mw, mh);
@@ -1023,14 +1152,19 @@ function gameLoop() {
     return;
   }
 
+  frameCount++;
   updatePlayerMovement();
   updateCamera3D();
   updateBattleEffects();
   updateBattleParticles();
   updateVisualEffects();
-  updateHUD();
   updateThreeScene();
-  drawMinimap();
+
+  // Throttle expensive non-critical updates
+  if (frameCount % 3 === 0) {
+    updateHUD();
+    drawMinimap();
+  }
 
   renderer.render(scene, camera);
   requestAnimationFrame(gameLoop);
