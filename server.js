@@ -236,7 +236,7 @@ function broadcastState() {
     })),
     capturePoints: CAPTURE_POINTS.map((cp) => ({
       id: cp.id, name: cp.name, x: cp.x, y: cp.y,
-      owner: cp.owner, troopBonus: cp.troopBonus, goldBonus: cp.goldBonus,
+      owner: cp.owner, troopBonus: cp.troopBonus, goldBonus: cp.goldBonus, captureProgress: cp.captureProgress,
     })),
     takenGods: [...takenGods],
     shieldedBases: Object.fromEntries(
@@ -372,7 +372,7 @@ function tickSquads() {
           } else {
             baseTroops[key] = Math.max(0, Math.round(defending - attackStr) - defenseBonus);
           }
-          broadcast({ type: "battle", x: b.x, y: b.y });
+          broadcast({ type: "battle", x: b.x, y: b.y, colorA: sq.owner, colorB: key });
           hitBase = true;
           squads.splice(i, 1);
           break;
@@ -411,7 +411,7 @@ function tickSquads() {
         const aStr = getSquadStrength(a);
         const bStr = getSquadStrength(b);
 
-        broadcast({ type: "battle", x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        broadcast({ type: "battle", x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, colorA: a.owner, colorB: b.owner });
         if (aStr > bStr) {
           a.count = Math.max(1, Math.round(a.count * (1 - bStr / aStr)));
           if (b.owner === "electricity") a.stunnedUntil = now + 2000;

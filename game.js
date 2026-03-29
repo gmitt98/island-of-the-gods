@@ -10,6 +10,15 @@ const GODS = {
 
 const GOD_KEYS = ["spirit", "water", "fire", "air", "plant", "electricity"];
 
+const GOD_POWER_DESCS = {
+  spirit: "Protect a god's base for 10s",
+  water: "Push all enemy squads away",
+  fire: "Burn enemies near a target",
+  air: "Scatter enemy squads in an area",
+  plant: "Slow all enemy squads",
+  electricity: "Destroy a small enemy squad",
+};
+
 const ANIMALS = {
   wolf:  { name: "Wolves", icon: "\u{1F43A}", strength: 1.0, speed: 1.8 },
   bear:  { name: "Bears",  icon: "\u{1F43B}", strength: 2.0, speed: 0.7 },
@@ -66,6 +75,9 @@ let serverAlliances = {};
 let battleEffects = [];
 let visualEffects = [];
 let screenShakeAmount = 0;
+let battleParticles = [];
+let selectedAnimal = '';
+let tapHintHidden = false;
 
 // Input
 const keys = {};
@@ -461,6 +473,11 @@ function buildBaseMeshes() {
     scene.add(pillar);
 
     baseMeshes[key] = { platform: mesh, ring, pillar };
+
+    const baseLabel = makeTextSprite(god.icon + ' ' + god.name, god.color, 26);
+    baseLabel.position.set(w2x(base.x), 85, w2z(base.y));
+    scene.add(baseLabel);
+    baseLabels[key] = baseLabel;
   }
 }
 
@@ -498,6 +515,10 @@ function getOrCreatePlayerMesh(godKey) {
   shadow.position.y = -PLAYER_RADIUS + 11;
   group.add(shadow);
 
+  const nameSprite = makeTextSprite(god.icon + ' ' + god.name, god.color, 24);
+  nameSprite.position.set(0, PLAYER_RADIUS + 15, 0);
+  group.add(nameSprite);
+
   scene.add(group);
   playerMeshes[godKey] = group;
   return group;
@@ -513,27 +534,72 @@ function cleanupPlayerMeshes() {
   }
 }
 
+function makeTextSprite(text, color, fontSize) {
+  fontSize = fontSize || 28;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  canvas.width = 256;
+  canvas.height = 64;
+  ctx.font = 'bold ' + fontSize + 'px Arial';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+  ctx.lineWidth = 3;
+  ctx.strokeText(text, 128, 32);
+  ctx.fillStyle = color || '#ffffff';
+  ctx.fillText(text, 128, 32);
+  const texture = new THREE.CanvasTexture(canvas);
+  const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(60, 15, 1);
+  return sprite;
+}
+
 // Rebuild squad meshes each frame
 function updateSquadMeshes() {
-  for (const m of squadMeshPool) {
-    scene.remove(m);
-  }
+  for (const m of squadMeshPool) { scene.remove(m); }
   squadMeshPool = [];
-
   for (const sq of serverSquads) {
     const god = GODS[sq.owner];
-    const radius = 6 + Math.min(sq.count, 20) * 0.3;
-    const geo = new THREE.SphereGeometry(radius, 8, 6);
-    const mat = new THREE.MeshPhongMaterial({
-      color: god ? god.hex : 0x888888,
-      emissive: god ? god.hex : 0x888888,
-      emissiveIntensity: 0.15,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
+    const color = god ? god.hex : 0x888888;
+    const colorStr = god ? god.color : '#888';
     const sqElev = getElevation(sq.x, sq.y);
-    mesh.position.set(w2x(sq.x), 18 + sqElev + Math.sin(Date.now() * 0.005 + sq.x) * 2, w2z(sq.y));
-    scene.add(mesh);
-    squadMeshPool.push(mesh);
+    const radius = 6 + Math.min(sq.count, 20) * 0.3;
+    const baseY = 18 + sqElev + Math.sin(Date.now() * 0.005 + sq.x) * 2;
+    // Sphere
+    const geo = new THREE.SphereGeometry(radius, 8, 6);
+    const mat = new THREE.MeshPhongMaterial({ color, emissive: color, emissiveIntensity: 0.15 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(w2x(sq.x), baseY, w2z(sq.y));
+    scene.add(mesh); squadMeshPool.push(mesh);
+    // Shadow
+    const shGeo = new THREE.CircleGeometry(8 + Math.min(sq.count, 20) * 0.4, 12);
+    const shMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2 });
+    const sh = new THREE.Mesh(shGeo, shMat);
+    sh.rotation.x = -Math.PI / 2;
+    sh.position.set(w2x(sq.x), 11 + sqElev, w2z(sq.y));
+    scene.add(sh); squadMeshPool.push(sh);
+    // Label
+    const animal = ANIMALS[sq.animal];
+    const labelText = (animal ? animal.icon + ' ' : '') + sq.count;
+    const label = makeTextSprite(labelText, colorStr, 32);
+    label.position.set(w2x(sq.x), baseY + radius + 12, w2z(sq.y));
+    scene.add(label); squadMeshPool.push(label);
+    // Direction cone
+    const dx = sq.targetX - sq.x;
+    const dy = sq.targetY - sq.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 10) {
+      const angle = Math.atan2(dx, -dy);
+      const cGeo = new THREE.ConeGeometry(3, 8, 4);
+      const cMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 });
+      const cone = new THREE.Mesh(cGeo, cMat);
+      cone.rotation.z = -Math.PI / 2;
+      cone.rotation.y = angle;
+      const od = radius + 6;
+      cone.position.set(w2x(sq.x) + Math.sin(angle) * od, baseY, w2z(sq.y) - Math.cos(angle) * od);
+      scene.add(cone); squadMeshPool.push(cone);
+    }
   }
 }
 
@@ -541,61 +607,45 @@ function updateSquadMeshes() {
 let cpMeshPool = [];
 
 function updateCapturePointMeshes() {
-  for (const m of cpMeshPool) {
-    scene.remove(m);
-  }
+  for (const m of cpMeshPool) { scene.remove(m); }
   cpMeshPool = [];
-
   for (const cp of serverCapturePoints) {
-    const color = cp.owner ? GODS[cp.owner].hex : 0x888888;
-
-    const poleGeo = new THREE.CylinderGeometry(1, 1, 50, 6);
-    const poleMat = new THREE.MeshPhongMaterial({ color: 0x888888 });
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(w2x(cp.x), 35, w2z(cp.y));
-    scene.add(pole);
-    cpMeshPool.push(pole);
-
-    const flagGeo = new THREE.PlaneGeometry(20, 12);
-    const flagMat = new THREE.MeshBasicMaterial({
-      color: color,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.8,
-    });
-    const flag = new THREE.Mesh(flagGeo, flagMat);
-    flag.position.set(w2x(cp.x) + 10, 55, w2z(cp.y));
-    scene.add(flag);
-    cpMeshPool.push(flag);
-
-    const ringGeo = new THREE.TorusGeometry(60, 1.5, 8, 32);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: color,
-      transparent: true,
-      opacity: 0.4,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
+    const oc = cp.owner && GODS[cp.owner] ? GODS[cp.owner].hex : 0x888888;
+    const cpElev = getElevation(cp.x, cp.y);
+    // Territory circle
+    const tGeo = new THREE.CircleGeometry(80, 24);
+    const tMat = new THREE.MeshBasicMaterial({ color: oc, transparent: true, opacity: cp.owner ? 0.18 : 0.08 });
+    const terr = new THREE.Mesh(tGeo, tMat);
+    terr.rotation.x = -Math.PI / 2;
+    terr.position.set(w2x(cp.x), 11 + cpElev, w2z(cp.y));
+    scene.add(terr); cpMeshPool.push(terr);
+    // Border ring
+    const rGeo = new THREE.TorusGeometry(80, 2.5, 8, 32);
+    const rMat = new THREE.MeshBasicMaterial({ color: oc, transparent: true, opacity: 0.6 });
+    const ring = new THREE.Mesh(rGeo, rMat);
     ring.rotation.x = -Math.PI / 2;
-    ring.position.set(w2x(cp.x), 11, w2z(cp.y));
-    scene.add(ring);
-    cpMeshPool.push(ring);
-
-    if (cp.fortified) {
-      for (let a = 0; a < 8; a++) {
-        const angle = (a / 8) * Math.PI * 2;
-        const wallGeo = new THREE.BoxGeometry(8, 20, 3);
-        const wallMat = new THREE.MeshPhongMaterial({ color: color, transparent: true, opacity: 0.6 });
-        const wall = new THREE.Mesh(wallGeo, wallMat);
-        wall.position.set(
-          w2x(cp.x) + Math.cos(angle) * 55,
-          20,
-          w2z(cp.y) + Math.sin(angle) * 55
-        );
-        wall.rotation.y = angle;
-        scene.add(wall);
-        cpMeshPool.push(wall);
-      }
-    }
+    ring.position.set(w2x(cp.x), 11.5 + cpElev, w2z(cp.y));
+    scene.add(ring); cpMeshPool.push(ring);
+    // Pole
+    const pGeo = new THREE.CylinderGeometry(1, 1, 55, 6);
+    const pMat = new THREE.MeshPhongMaterial({ color: 0x8d6e63 });
+    const pole = new THREE.Mesh(pGeo, pMat);
+    pole.position.set(w2x(cp.x), 37 + cpElev, w2z(cp.y));
+    scene.add(pole); cpMeshPool.push(pole);
+    // Flag
+    const fGeo = new THREE.PlaneGeometry(24, 14);
+    const fMat = new THREE.MeshBasicMaterial({ color: oc, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
+    const flag = new THREE.Mesh(fGeo, fMat);
+    flag.position.set(w2x(cp.x) + 13, 58 + cpElev, w2z(cp.y));
+    scene.add(flag); cpMeshPool.push(flag);
+    // Name label
+    const nLabel = makeTextSprite(cp.name, '#ffffff', 24);
+    nLabel.position.set(w2x(cp.x), 78 + cpElev, w2z(cp.y));
+    scene.add(nLabel); cpMeshPool.push(nLabel);
+    // Bonus label
+    const bLabel = makeTextSprite('+' + cp.troopBonus + ' troops  +' + cp.goldBonus + ' gold', '#ffd54f', 20);
+    bLabel.position.set(w2x(cp.x), 68 + cpElev, w2z(cp.y));
+    scene.add(bLabel); cpMeshPool.push(bLabel);
   }
 }
 
@@ -641,6 +691,16 @@ function updateEffectMeshes() {
     scene.add(mesh);
     fxMeshPool.push(mesh);
   }
+
+  for (const p of battleParticles) {
+    const pElev = getElevation(p.x, p.y);
+    const geo = new THREE.SphereGeometry(2 + p.life * 2, 4, 4);
+    const mat = new THREE.MeshBasicMaterial({ color: p.color, transparent: true, opacity: p.life * 0.8 });
+    const pmesh = new THREE.Mesh(geo, mat);
+    pmesh.position.set(w2x(p.x), 18 + pElev + (1 - p.life) * 20, w2z(p.y));
+    scene.add(pmesh);
+    fxMeshPool.push(pmesh);
+  }
 }
 
 // --- DAY/NIGHT VISUALS ---
@@ -656,9 +716,9 @@ function updateDayNightVisuals() {
   scene.background.setRGB(r, g, b);
   scene.fog.color.setRGB(r, g, b);
 
-  ambientLight.intensity = 0.5 - totalDarkness * 0.35;
-  dirLight.intensity = 0.8 - totalDarkness * 0.65;
-  hemiLight.intensity = 0.3 - totalDarkness * 0.15;
+  ambientLight.intensity = 0.5 - totalDarkness * 0.42;
+  dirLight.intensity = 0.8 - totalDarkness * 0.75;
+  hemiLight.intensity = 0.3 - totalDarkness * 0.25;
 
   if (oceanMesh) {
     const oR = 0x15 / 255 + (0x05 / 255 - 0x15 / 255) * totalDarkness;
@@ -794,6 +854,7 @@ function updateHUD() {
     powerBtn.textContent = GOD_POWERS[chosenGod] || "Power";
     powerBtn.classList.remove("on-cooldown");
   }
+  document.getElementById('power-btn').title = GOD_POWER_DESCS[chosenGod] || '';
 
   // Day/night indicator
   const dnEl = document.getElementById("day-night-indicator");
@@ -878,6 +939,22 @@ function drawMinimap() {
     mctx.fill();
   }
 
+  // Alliance lines
+  mctx.strokeStyle = '#ffd54f';
+  mctx.lineWidth = 1.5;
+  mctx.setLineDash([3, 3]);
+  for (const p of serverPlayers) {
+    const ally = serverAlliances[p.godKey];
+    if (!ally || ally <= p.godKey) continue;
+    const ap = serverPlayers.find(pp => pp.godKey === ally);
+    if (!ap) continue;
+    mctx.beginPath();
+    mctx.moveTo((p.x / WORLD_W) * mw, (p.y / WORLD_H) * mh);
+    mctx.lineTo((ap.x / WORLD_W) * mw, (ap.y / WORLD_H) * mh);
+    mctx.stroke();
+  }
+  mctx.setLineDash([]);
+
   // Players
   for (const p of serverPlayers) {
     mctx.beginPath();
@@ -917,6 +994,28 @@ function screenToWorld3D(clientX, clientY) {
   };
 }
 
+function spawnBattleParticles(wx, wy, color) {
+  for (let i = 0; i < 10; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 3;
+    battleParticles.push({
+      x: wx, y: wy,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1, color: color || 0xffffff,
+    });
+  }
+}
+
+function updateBattleParticles() {
+  for (const p of battleParticles) {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life -= 0.03;
+  }
+  battleParticles = battleParticles.filter(p => p.life > 0);
+}
+
 // --- GAME LOOP ---
 function gameLoop() {
   if (!gameScreen.classList.contains("active")) {
@@ -927,6 +1026,7 @@ function gameLoop() {
   updatePlayerMovement();
   updateCamera3D();
   updateBattleEffects();
+  updateBattleParticles();
   updateVisualEffects();
   updateHUD();
   updateThreeScene();
@@ -1012,6 +1112,9 @@ function handleServerMessage(msg) {
 
     case "battle":
       battleEffects.push({ x: msg.x, y: msg.y, life: 1 });
+      spawnBattleParticles(msg.x, msg.y, GODS[msg.colorA] ? GODS[msg.colorA].hex : 0xffffff);
+      spawnBattleParticles(msg.x, msg.y, GODS[msg.colorB] ? GODS[msg.colorB].hex : 0xffffff);
+      screenShakeAmount = Math.max(screenShakeAmount, 5);
       break;
 
     case "peace_meeting":
@@ -1270,7 +1373,12 @@ function handlePointerDown(e) {
 
   const w = screenToWorld3D(e.clientX, e.clientY);
   if (w) {
-    ws.send(JSON.stringify({ type: "send_troops", targetX: w.x, targetY: w.y }));
+    ws.send(JSON.stringify({ type: "send_troops", targetX: w.x, targetY: w.y, animal: selectedAnimal || undefined }));
+    if (!tapHintHidden) {
+      tapHintHidden = true;
+      var hint = document.getElementById('tap-hint');
+      if (hint) hint.style.display = 'none';
+    }
   }
 }
 
@@ -1529,6 +1637,15 @@ genderBtns.forEach((btn) => {
   btn.addEventListener("click", () => showGame(btn.dataset.gender));
 });
 backBtn.addEventListener("click", showTitle);
+
+document.querySelectorAll('.animal-btn').forEach(function(btn) {
+  btn.addEventListener('click', function(e) {
+    e.stopPropagation();
+    document.querySelectorAll('.animal-btn').forEach(function(b) { b.classList.remove('selected'); });
+    btn.classList.add('selected');
+    selectedAnimal = btn.dataset.animal;
+  });
+});
 
 window.addEventListener("resize", () => {
   if (gameScreen.classList.contains("active")) resizeThree();
