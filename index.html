@@ -70,42 +70,51 @@
     <!-- GAME SCREEN -->
     <div id="game-screen" class="screen">
       <div id="hud">
-        <div id="hud-god">
-          <span id="hud-icon"></span>
-          <span id="hud-name"></span>
-        </div>
-        <div id="hud-stats">
+        <div id="hud-left">
+          <div id="hud-god">
+            <span id="hud-icon"></span>
+            <span id="hud-name"></span>
+          </div>
           <span id="troop-count">Troops: 0</span>
           <span id="gold-count">Gold: 0</span>
+          <span id="alliance-info"></span>
+        </div>
+        <div id="hud-center">
+          <span id="season-indicator"></span>
           <span id="day-night-indicator"></span>
           <span id="weather-indicator"></span>
-          <span id="alliance-info" style="font-size:11px;color:#aaa;"></span>
         </div>
-        <div id="hud-timer">
-          <span id="peace-timer">Players: 0/6</span>
+        <div id="hud-right">
+          <div id="hud-timer">
+            <span id="peace-timer">Players: 0/6</span>
+          </div>
+          <button id="power-btn" class="hud-btn">Power</button>
+          <button id="shop-btn" class="hud-btn">Shop</button>
+          <button id="alliance-btn" class="hud-btn">Alliance</button>
+          <button id="supply-btn" class="hidden hud-btn">👻 Supply</button>
+          <button id="chat-toggle-btn" class="hud-btn">💬</button>
+          <button id="back-btn" class="hud-btn">←</button>
         </div>
-        <button id="power-btn" class="hud-btn">Power</button>
-        <button id="shop-btn" class="hud-btn">Shop</button>
-        <button id="alliance-btn" class="hud-btn">🤝</button>
-        <button id="supply-btn" class="hidden hud-btn">👻 Supply</button>
-        <button id="chat-toggle-btn" class="hud-btn">💬</button>
-        <button id="back-btn" class="hud-btn">←</button>
       </div>
 
       <div id="three-container"></div>
+      <div id="weather-flash" style="position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:5;transition:opacity 0.1s;"></div>
       <canvas id="minimap-canvas"></canvas>
+
+      <!-- SCOREBOARD -->
+      <div id="scoreboard"></div>
 
       <!-- TROOP SEND INDICATOR -->
       <div id="tap-hint">WASD to move. Tap to send troops!</div>
 
       <div id="animal-picker">
-        <button class="animal-btn selected" data-animal="">&#x1F3B2;</button>
-        <button class="animal-btn" data-animal="wolf">&#x1F43A;</button>
-        <button class="animal-btn" data-animal="bear">&#x1F43B;</button>
-        <button class="animal-btn" data-animal="eagle">&#x1F985;</button>
-        <button class="animal-btn" data-animal="snake">&#x1F40D;</button>
-        <button class="animal-btn" data-animal="deer">&#x1F98C;</button>
-        <button class="animal-btn" data-animal="lion">&#x1F981;</button>
+        <button class="animal-btn selected" data-animal="" title="Random animal">&#x1F3B2;</button>
+        <button class="animal-btn" data-animal="wolf" title="Wolf — Str: 1.0, Spd: 1.8">&#x1F43A;</button>
+        <button class="animal-btn" data-animal="bear" title="Bear — Str: 2.0, Spd: 0.7">&#x1F43B;</button>
+        <button class="animal-btn" data-animal="eagle" title="Eagle — Str: 0.8, Spd: 2.5">&#x1F985;</button>
+        <button class="animal-btn" data-animal="snake" title="Snake — Str: 1.5, Spd: 1.0">&#x1F40D;</button>
+        <button class="animal-btn" data-animal="deer" title="Deer — Str: 0.5, Spd: 2.0">&#x1F98C;</button>
+        <button class="animal-btn" data-animal="lion" title="Lion — Str: 1.8, Spd: 1.3">&#x1F981;</button>
       </div>
 
       <!-- SHOP OVERLAY -->
@@ -183,6 +192,16 @@
             <button id="alliance-decline-btn" class="peace-btn peace-no">Decline</button>
             <button id="alliance-proposal-close" class="peace-btn">Ignore</button>
           </div>
+        </div>
+      </div>
+
+      <!-- SPIRIT SHIELD TARGET OVERLAY -->
+      <div id="shield-overlay" class="hidden">
+        <div id="shield-modal">
+          <h2>🛡️ Soul Shield</h2>
+          <p>Choose which god's base to protect:</p>
+          <div id="shield-god-buttons"></div>
+          <button id="shield-cancel" class="peace-btn">Cancel</button>
         </div>
       </div>
 

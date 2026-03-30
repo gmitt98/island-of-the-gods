@@ -76,10 +76,14 @@ const GOD_POWERS = {
 
 // --- UPGRADE COSTS ---
 const UPGRADES = {
-  troop_strength: { name: "Stronger Troops", costs: [10, 25, 50, 100], maxLevel: 4 },
-  troop_speed:    { name: "Faster Troops",   costs: [10, 25, 50, 100], maxLevel: 4 },
-  spawn_rate:     { name: "Faster Spawns",   costs: [15, 35, 60],      maxLevel: 3 },
-  base_defense:   { name: "Base Defense",    costs: [20, 40, 80],      maxLevel: 3 },
+  troop_strength: { name: "Stronger Troops", icon: "⚔️",  desc: "+20% damage per level",        costs: [10, 25, 50, 100], maxLevel: 4 },
+  troop_speed:    { name: "Faster Troops",   icon: "💨",  desc: "+15% move speed per level",     costs: [10, 25, 50, 100], maxLevel: 4 },
+  spawn_rate:     { name: "Faster Spawns",   icon: "🥚",  desc: "+1 troop per spawn tick",       costs: [15, 35, 60],      maxLevel: 3 },
+  base_defense:   { name: "Base Defense",    icon: "🛡️",  desc: "+3 defense when base attacked", costs: [20, 40, 80],      maxLevel: 3 },
+  troop_capacity: { name: "Bigger Army",     icon: "👥",  desc: "+5 max troops at base",         costs: [15, 30, 50, 80],  maxLevel: 4 },
+  gold_income:    { name: "Gold Mine",       icon: "💰",  desc: "+1 gold per income tick",       costs: [10, 20, 40],      maxLevel: 3 },
+  capture_speed:  { name: "Fast Capture",    icon: "🏁",  desc: "Capture points 25% faster",     costs: [20, 45, 75],      maxLevel: 3 },
+  power_cooldown: { name: "Quick Power",     icon: "⏱️",  desc: "-15% power cooldown",           costs: [25, 50, 90],      maxLevel: 3 },
 };
 
 // --- WEATHER EVENTS ---
@@ -95,6 +99,37 @@ const WEATHER_MIN_GAP = 20000;
 
 // --- DAY/NIGHT ---
 const DAY_NIGHT_CYCLE = 120000;
+
+// --- SEASONS ---
+// Full season cycle = 4 seasons x 2 minutes each = 8 minutes
+const SEASON_CYCLE_MS = 480000;
+const SEASONS = [
+  { id: "spring", name: "Spring",  icon: "🌸", boosts: ["plant", "spirit"],       desc: "Plant & Spirit +20%" },
+  { id: "summer", name: "Summer",  icon: "☀️",  boosts: ["fire", "electricity"],   desc: "Fire & Electricity +20%" },
+  { id: "autumn", name: "Autumn",  icon: "🍂", boosts: ["air", "fire"],           desc: "Air & Fire +20%" },
+  { id: "winter", name: "Winter",  icon: "❄️",  boosts: ["water", "electricity"],  desc: "Water & Electricity +20%" },
+];
+let seasonStart = Date.now();
+let lastSeasonId = null;
+
+function getCurrentSeason() {
+  const elapsed = (Date.now() - seasonStart) % SEASON_CYCLE_MS;
+  const idx = Math.floor(elapsed / (SEASON_CYCLE_MS / 4));
+  return SEASONS[idx];
+}
+
+function getSeasonBoost(godKey) {
+  const season = getCurrentSeason();
+  return season.boosts.includes(godKey) ? 1.2 : 1.0;
+}
+
+function checkSeasonChange() {
+  const season = getCurrentSeason();
+  if (season.id !== lastSeasonId) {
+    lastSeasonId = season.id;
+    addChatMessage(null, `${season.icon} ${season.name} has arrived! ${season.desc}`, true);
+  }
+}
 
 // --- BOT CONSTANTS ---
 const BOT_TICK_MS = 2000;
@@ -112,6 +147,117 @@ const BOT_CHAT_LINES = {
   electricity: ["FEEL THE THUNDER!", "Lightning strikes twice!", "Resistance is futile!", "I am the storm itself!", "Shock and awe!"],
 };
 
+// Bot reactions to player chat — keyed by keyword patterns
+const BOT_REACTIONS = {
+  fire: {
+    greet:    ["Greetings, mortal.", "You dare address the flame?", "Speak quickly."],
+    taunt:    ["You'll regret that!", "Bold words from kindling!", "I'll burn you first!"],
+    alliance: ["Fire needs no friends.", "Perhaps... if you prove useful.", "An alliance of ashes."],
+    peace:    ["Peace is for the weak!", "NEVER!", "I'll consider it... no."],
+    war:      ["YES! Now you're talking!", "War is all I know!", "Finally someone with spine!"],
+    laugh:    ["You think this is funny?!", "I am NOT amused.", "Laugh while you can!"],
+    help:     ["Help yourself!", "The strong survive alone.", "Not my problem."],
+    winning:  ["Enjoy it while it lasts!", "I'm coming for you!", "Your lead means nothing!"],
+    losing:   ["This changes nothing!", "I'm just warming up!", "The fire always rises!"],
+    default:  ["Interesting...", "Hmm.", "The flames listen.", "Is that so?", "Whatever."],
+  },
+  water: {
+    greet:    ["Hello, friend.", "The tides welcome you.", "Well met."],
+    taunt:    ["Words wash over me like rain.", "You cannot anger the ocean.", "How... quaint."],
+    alliance: ["The ocean embraces all allies.", "I'd welcome that.", "Together we flow stronger."],
+    peace:    ["Peace is the wisest path.", "I've been saying this!", "Finally, reason."],
+    war:      ["If we must...", "The tsunami shows no mercy.", "A sad necessity."],
+    laugh:    ["Ha! Good one!", "Even the sea laughs sometimes.", "😄"],
+    help:     ["I can send a wave your way.", "The tide helps those who ask.", "I'll see what I can do."],
+    winning:  ["Well played!", "The current favors you.", "Impressive!"],
+    losing:   ["The tide always turns.", "I'll adapt.", "Water finds a way."],
+    default:  ["The ocean hears you.", "Noted.", "Hmm, interesting.", "Go on.", "Indeed."],
+  },
+  spirit: {
+    greet:    ["The spirits welcome you.", "Greetings, child.", "Hello."],
+    taunt:    ["Violence breeds only sorrow.", "I pity your anger.", "The ancestors frown."],
+    alliance: ["Balance requires cooperation.", "The spirits approve.", "A wise choice."],
+    peace:    ["YES! This is the way!", "The ancestors rejoice!", "Peace above all!"],
+    war:      ["War wounds everyone...", "Must we?", "The spirits weep."],
+    laugh:    ["Joy is a gift.", "Hehe.", "The spirits smile."],
+    help:     ["I'll send supplies!", "The spirits provide.", "Help is on the way."],
+    winning:  ["May you use your power wisely.", "The spirits acknowledge you.", "Well earned."],
+    losing:   ["Balance will be restored.", "This too shall pass.", "The spirits endure."],
+    default:  ["The spirits hear you.", "Hmm...", "Interesting energy.", "I sense something.", "So it goes."],
+  },
+  air: {
+    greet:    ["Yo!", "Hey!", "Sup!", "The wind says hi!"],
+    taunt:    ["Can't catch the wind, fool!", "Try harder!", "LOL nice try!"],
+    alliance: ["Could be fun!", "Wind pairs well with everything!", "Let's blow 'em away!"],
+    peace:    ["Boring! But ok fine.", "Ugh, if we HAVE to.", "Peace is so still..."],
+    war:      ["LET'S GOOO!", "STORM TIME!", "Now we're talking!!"],
+    laugh:    ["HAHAHAHA!", "💀💀💀", "I'm dead lmao"],
+    help:     ["I gotchu!", "Wind at your back!", "On my way!"],
+    winning:  ["Dang, you're cracked!", "Sheesh!", "OK OK I see you!"],
+    losing:   ["Just wait!", "I'm fast, I'll catch up!", "The wind shifts quick!"],
+    default:  ["Whoosh!", "Cool cool.", "Word.", "Bet.", "Aight."],
+  },
+  plant: {
+    greet:    ["Hello, little one.", "The forest greets you.", "Welcome to the green."],
+    taunt:    ["Even weeds have thorns.", "Nature is patient... and deadly.", "You'll feed my roots."],
+    alliance: ["Roots intertwine for strength.", "The forest welcomes allies.", "Grow with me."],
+    peace:    ["Let things grow in peace.", "Nature prefers harmony.", "A wise garden needs no walls."],
+    war:      ["The jungle devours all.", "Even I have thorns.", "So be it."],
+    laugh:    ["Even trees sway with laughter.", "Heh heh.", "🌿"],
+    help:     ["I'll grow you some reinforcements.", "Nature provides.", "Sending sprouts your way!"],
+    winning:  ["You bloom brilliantly!", "Strong roots!", "A mighty oak!"],
+    losing:   ["I need more sunlight...", "Pruned, but not defeated.", "I'll grow back stronger."],
+    default:  ["*rustles leaves*", "Mmm.", "The roots know.", "Patience.", "Growth takes time."],
+  },
+  electricity: {
+    greet:    ["ZAP! Oh, hi.", "⚡ HELLO ⚡", "What's up, sparky?"],
+    taunt:    ["I'll FRY you!", "You're about to get SHOCKED!", "Say that to my face!"],
+    alliance: ["Double the voltage!", "We'd be ELECTRIC together!", "Plug in, let's go!"],
+    peace:    ["Ugh, where's the spark in that?", "Fine, power down...", "So boring."],
+    war:      ["FULL POWER!", "OVERCHARGE!", "BRING THE THUNDER!"],
+    laugh:    ["BZZZT hahaha!", "⚡😂⚡", "That's shocking lol"],
+    help:     ["I'll supercharge you!", "Sending a jolt your way!", "Power up!"],
+    winning:  ["You're on FIRE! Wait, wrong element.", "High voltage plays!", "Electrifying!"],
+    losing:   ["Just recharging!", "Low battery, not out!", "I'll surge back!"],
+    default:  ["Bzzt.", "Static.", "⚡", "Hmm, charged.", "Interesting frequency."],
+  },
+};
+
+// Classify a player's chat message into a reaction category
+function classifyChat(text) {
+  const t = text.toLowerCase();
+  if (/\bhaha|lol|lmao|rofl|😂|💀|funny\b/.test(t)) return "laugh";
+  if (/\bhi\b|hello|hey|sup|greetings|yo\b/.test(t)) return "greet";
+  if (/\balli|team|join|together|partner\b/.test(t)) return "alliance";
+  if (/\bpeace|truce|stop fighting|ceasefire\b/.test(t)) return "peace";
+  if (/\bwar|fight|attack|destroy|kill|crush|die\b/.test(t)) return "war";
+  if (/\bnoob|weak|trash|loser|suck|bad|scared|coward\b/.test(t)) return "taunt";
+  if (/\bhelp|please|save|need|sos\b/.test(t)) return "help";
+  if (/\bwinning|ahead|leading|dominating|unstoppable\b/.test(t)) return "winning";
+  if (/\blosing|behind|struggling|doomed\b/.test(t)) return "losing";
+  return "default";
+}
+
+// Make a bot react to a player's chat message
+function botReactToChat(senderGodKey, text) {
+  const category = classifyChat(text);
+  // 1-3 bots react, each with a small delay spread
+  const bots = [...botPlayers.values()].filter(b => b.godKey !== senderGodKey);
+  if (bots.length === 0) return;
+  // Pick how many react (1-3, weighted toward fewer)
+  const reactCount = Math.min(bots.length, Math.random() < 0.5 ? 1 : Math.random() < 0.7 ? 2 : 3);
+  // Shuffle and pick
+  const shuffled = bots.sort(() => Math.random() - 0.5).slice(0, reactCount);
+  shuffled.forEach((bot, i) => {
+    const delay = 1500 + i * 1500 + Math.random() * 2000;
+    setTimeout(() => {
+      const reactions = BOT_REACTIONS[bot.godKey]?.[category] || BOT_REACTIONS[bot.godKey]?.default || ["..."];
+      const line = reactions[Math.floor(Math.random() * reactions.length)];
+      addChatMessage(bot.godKey, line, false);
+    }, delay);
+  });
+}
+
 // --- GAME STATE ---
 const players = new Map();
 const takenGods = new Set();
@@ -121,6 +267,7 @@ const gold = {};
 const upgrades = {};
 const powerCooldowns = {};
 const shieldedBases = {};
+const eliminated = {};
 const slowedUntil = { time: 0 };
 let squads = [];
 let nextSquadId = 1;
@@ -156,14 +303,17 @@ function initGodState() {
   for (const key of GOD_KEYS) {
     baseTroops[key] = 10;
     gold[key] = 0;
-    upgrades[key] = { troop_strength: 0, troop_speed: 0, spawn_rate: 0, base_defense: 0 };
+    upgrades[key] = { troop_strength: 0, troop_speed: 0, spawn_rate: 0, base_defense: 0, troop_capacity: 0, gold_income: 0, capture_speed: 0, power_cooldown: 0 };
     powerCooldowns[key] = 0;
     shieldedBases[key] = 0;
+    eliminated[key] = false;
     alliances[key] = null;
   }
   activeWeather = null;
   lastWeatherEnd = 0;
   dayNightStart = Date.now();
+  seasonStart = Date.now();
+  lastSeasonId = null;
 }
 initGodState();
 
@@ -249,6 +399,8 @@ function broadcastState() {
     weather: activeWeather ? { id: activeWeather.event.id, name: activeWeather.event.name, icon: activeWeather.event.icon, boosts: activeWeather.event.boosts, endsAt: activeWeather.endTime } : null,
     nextMeetingAt,
     alliances: { ...alliances },
+    eliminated: { ...eliminated },
+    season: getCurrentSeason(),
   });
 }
 
@@ -257,17 +409,24 @@ function spawnTroops() {
   const night = isNight();
   for (const key of GOD_KEYS) {
     if (!takenGods.has(key) && key !== "spirit") continue;
+    if (eliminated[key]) continue;
     const spawnUpgrade = upgrades[key].spawn_rate;
     const bonus = spawnUpgrade;
     let amount = 1 + bonus;
     // Plant daytime bonus
     if (key === "plant" && !night) amount += 1;
     baseTroops[key] = (baseTroops[key] || 0) + amount;
+    // Troop capacity cap: base 30 + 5 per level
+    const maxTroops = 30 + (upgrades[key].troop_capacity || 0) * 5;
+    if (baseTroops[key] > maxTroops) baseTroops[key] = maxTroops;
   }
 
   for (const cp of CAPTURE_POINTS) {
     if (cp.owner && takenGods.has(cp.owner)) {
       baseTroops[cp.owner] = (baseTroops[cp.owner] || 0) + cp.troopBonus;
+      // Re-apply cap after capture point bonus
+      const maxT = 30 + (upgrades[cp.owner].troop_capacity || 0) * 5;
+      if (baseTroops[cp.owner] > maxT) baseTroops[cp.owner] = maxT;
     }
   }
 }
@@ -280,8 +439,9 @@ function tickGold() {
     }
   }
   for (const key of GOD_KEYS) {
-    if (takenGods.has(key)) {
-      gold[key] = (gold[key] || 0) + 1;
+    if (takenGods.has(key) && !eliminated[key]) {
+      const goldBonus = 1 + (upgrades[key].gold_income || 0);
+      gold[key] = (gold[key] || 0) + goldBonus;
     }
   }
 }
@@ -308,9 +468,9 @@ function tickCapturePoints() {
 
     if (nearbyOwners.size === 1) {
       const capturer = [...nearbyOwners][0];
-      if (capturer === "spirit") continue;
       if (!cp.captureProgress[capturer]) cp.captureProgress[capturer] = 0;
-      cp.captureProgress[capturer] += CAPTURE_RATE;
+      const capSpeedMult = 1 + (upgrades[capturer]?.capture_speed || 0) * 0.25;
+      cp.captureProgress[capturer] += CAPTURE_RATE * capSpeedMult;
 
       for (const key of Object.keys(cp.captureProgress)) {
         if (key !== capturer) {
@@ -330,6 +490,34 @@ function tickCapturePoints() {
         cp.captureProgress[key] = Math.max(0, cp.captureProgress[key] - CAPTURE_RATE * 0.3);
       }
     }
+  }
+}
+
+// --- ELIMINATION ---
+function eliminateGod(godKey, killerKey) {
+  eliminated[godKey] = true;
+  // Remove all their squads
+  squads = squads.filter(sq => sq.owner !== godKey);
+  // Lose all capture points
+  for (const cp of CAPTURE_POINTS) {
+    if (cp.owner === godKey) {
+      cp.owner = null;
+      cp.captureProgress = {};
+    }
+  }
+  // Break alliance
+  const ally = alliances[godKey];
+  if (ally) {
+    alliances[ally] = null;
+    alliances[godKey] = null;
+  }
+  addChatMessage(null, `💀 ${GOD_NAMES[godKey]} has been ELIMINATED by ${GOD_NAMES[killerKey]}!`, true);
+  broadcast({ type: "eliminated", godKey, killerKey });
+  // Check for winner — last god standing
+  const alive = GOD_KEYS.filter(k => takenGods.has(k) && !eliminated[k]);
+  if (alive.length === 1) {
+    addChatMessage(null, `👑 ${GOD_NAMES[alive[0]]} WINS! All other gods have been eliminated!`, true);
+    broadcast({ type: "victory", winner: alive[0] });
   }
 }
 
@@ -369,6 +557,10 @@ function tickSquads() {
             baseTroops[key] = 0;
             const leftover = Math.max(1, Math.round(sq.count * (1 - defending / attackStr)));
             baseTroops[sq.owner] = (baseTroops[sq.owner] || 0) + leftover;
+            // Elimination: base destroyed
+            if (!eliminated[key]) {
+              eliminateGod(key, sq.owner);
+            }
           } else {
             baseTroops[key] = Math.max(0, Math.round(defending - attackStr) - defenseBonus);
           }
@@ -446,6 +638,8 @@ function getSquadStrength(sq) {
   if (sq.owner === "water" && isNearCoast(sq.x, sq.y)) str *= 1.4;
   // Night bonus for fire
   if (sq.owner === "fire" && isNight()) str *= 1.3;
+  // Season boost
+  str *= getSeasonBoost(sq.owner);
   return str;
 }
 
@@ -511,7 +705,8 @@ function usePower(godKey, targetX, targetY, targetGod) {
   const now = Date.now();
   if (powerCooldowns[godKey] > now) return false;
   const power = GOD_POWERS[godKey];
-  powerCooldowns[godKey] = now + power.cooldown;
+  const cdReduction = 1 - (upgrades[godKey]?.power_cooldown || 0) * 0.15;
+  powerCooldowns[godKey] = now + Math.round(power.cooldown * cdReduction);
 
   switch (godKey) {
     case "spirit": {
@@ -690,7 +885,7 @@ function spawnBots() {
     // Reset state for the bot
     baseTroops[key] = 10;
     gold[key] = 0;
-    upgrades[key] = { troop_strength: 0, troop_speed: 0, spawn_rate: 0, base_defense: 0 };
+    upgrades[key] = { troop_strength: 0, troop_speed: 0, spawn_rate: 0, base_defense: 0, troop_capacity: 0, gold_income: 0, capture_speed: 0, power_cooldown: 0 };
     alliances[key] = null;
   }
 }
@@ -868,6 +1063,7 @@ function botChat(bot) {
 function tickBots() {
   const now = Date.now();
   for (const [, bot] of botPlayers) {
+    if (eliminated[bot.godKey]) continue;
     moveBotTowardTarget(bot);
     botChat(bot);
 
@@ -899,6 +1095,7 @@ function startGameLoop() {
     tickSquads();
     tickCapturePoints();
     tickPassives();
+    checkSeasonChange();
     broadcastState();
   }, 50);
   nextMeetingAt = Date.now() + PEACE_INTERVAL_MS;
@@ -968,6 +1165,7 @@ wss.on("connection", (ws) => {
       case "send_troops": {
         const p = players.get(ws);
         if (!p) return;
+        if (eliminated[p.godKey]) return;
         const troops = baseTroops[p.godKey] || 0;
         if (troops < 1) return;
         const sendCount = Math.max(1, Math.floor(troops / 2));
@@ -1013,6 +1211,7 @@ wss.on("connection", (ws) => {
         const text = String(msg.text || "").trim().slice(0, 200);
         if (!text) return;
         addChatMessage(p.godKey, text, false);
+        botReactToChat(p.godKey, text);
         break;
       }
       case "vote": {

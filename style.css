@@ -192,11 +192,32 @@ body {
   z-index: 10;
   display: flex;
   align-items: center;
-  gap: 10px;
   padding: 8px 12px;
   background: rgba(0, 0, 0, 0.6);
   backdrop-filter: blur(6px);
-  flex-wrap: wrap;
+}
+
+#hud-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#hud-center {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 auto;
+  font-size: 13px;
+  color: #ccc;
+}
+
+#hud-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 #hud-god {
@@ -211,17 +232,17 @@ body {
   font-size: 20px;
 }
 
-#hud-stats {
-  display: flex;
-  gap: 8px;
-  font-size: 13px;
-  color: #ccc;
+#alliance-info {
+  font-size: 11px;
+  color: #aaa;
 }
 
 #troop-count, #gold-count {
   background: rgba(255,255,255,0.08);
   padding: 4px 10px;
   border-radius: 8px;
+  font-size: 13px;
+  color: #ccc;
 }
 
 #gold-count {
@@ -348,7 +369,7 @@ body {
 
 /* SHOP OVERLAY */
 #shop-overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background: rgba(0,0,0,0.7);
   z-index: 50;
@@ -369,6 +390,16 @@ body {
   max-width: 440px;
   width: 90%;
   text-align: center;
+  max-height: 80vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+#shop-close {
+  background: rgba(255,255,255,0.85);
+  color: #111;
+  border: 1px solid rgba(255,255,255,0.3);
+  margin-top: 10px;
 }
 
 #shop-modal h2 {
@@ -433,6 +464,147 @@ body {
 .shop-buy-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.shop-item-icon {
+  font-size: 24px;
+  min-width: 36px;
+  text-align: center;
+}
+
+.shop-item-desc {
+  font-size: 10px;
+  color: #888;
+  margin-top: 1px;
+}
+
+.shop-item-pips {
+  display: flex;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.shop-pip {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(255,213,79,0.4);
+  background: rgba(255,255,255,0.05);
+  display: inline-block;
+}
+
+.shop-pip.filled {
+  background: #ffd54f;
+  border-color: #ffd54f;
+  box-shadow: 0 0 4px rgba(255,213,79,0.5);
+}
+
+/* SCOREBOARD */
+#scoreboard {
+  position: absolute;
+  top: 52px;
+  right: 8px;
+  z-index: 12;
+  background: rgba(0,0,0,0.55);
+  border-radius: 10px;
+  padding: 6px 8px;
+  min-width: 150px;
+  backdrop-filter: blur(4px);
+}
+
+.sb-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 4px;
+  font-size: 10px;
+  color: #888;
+  border-bottom: 1px solid rgba(255,255,255,0.1);
+  margin-bottom: 2px;
+}
+
+.sb-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  font-size: 12px;
+  color: #ccc;
+  border-radius: 4px;
+}
+
+.sb-row.sb-me {
+  background: rgba(255,213,79,0.15);
+  color: #fff;
+  font-weight: 700;
+}
+
+.sb-icon {
+  font-size: 14px;
+  min-width: 18px;
+  text-align: center;
+}
+
+.sb-name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-stat {
+  font-size: 10px;
+  min-width: 30px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sb-row.sb-dead {
+  opacity: 0.45;
+}
+
+.sb-dead-x {
+  color: #ff4444 !important;
+  font-size: 12px !important;
+  font-weight: 900 !important;
+  font-family: Arial, Helvetica, sans-serif !important;
+}
+
+.sb-row.sb-dead .sb-name {
+  text-decoration: line-through;
+  color: #666 !important;
+}
+
+.sb-dead-out {
+  color: #ff4444 !important;
+  font-weight: 900 !important;
+  font-size: 11px !important;
+  min-width: auto !important;
+}
+
+/* GAME BANNER */
+.game-banner {
+  position: absolute;
+  top: 30%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  font-size: 28px;
+  font-weight: 900;
+  text-shadow: 0 0 20px rgba(0,0,0,0.8), 0 2px 4px rgba(0,0,0,0.9);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: bannerIn 0.4s ease-out;
+  transition: opacity 1s;
+}
+
+.game-banner.fade-out {
+  opacity: 0;
+}
+
+@keyframes bannerIn {
+  from { transform: translateX(-50%) scale(1.5); opacity: 0; }
+  to { transform: translateX(-50%) scale(1); opacity: 1; }
 }
 
 #back-btn {
@@ -578,9 +750,9 @@ body {
 }
 
 #chat-send-btn {
-  background: rgba(255,255,255,0.12);
-  border: 1px solid rgba(255,255,255,0.2);
-  color: #eee;
+  background: rgba(255,255,255,0.85);
+  border: 1px solid rgba(255,255,255,0.3);
+  color: #111;
   padding: 7px 14px;
   border-radius: 8px;
   cursor: pointer;
@@ -668,12 +840,13 @@ body {
 .peace-btn {
   padding: 10px 24px;
   border-radius: 12px;
-  border: 2px solid rgba(255,255,255,0.15);
+  border: 1px solid rgba(255,255,255,0.3);
   cursor: pointer;
   font-family: inherit;
   font-size: 15px;
   font-weight: 700;
-  color: #eee;
+  color: #111;
+  background: rgba(255,255,255,0.85);
   margin: 0 6px;
   transition: transform 0.1s;
 }
@@ -683,19 +856,21 @@ body {
 }
 
 .peace-yes {
-  background: rgba(102, 187, 106, 0.3);
+  background: #66bb6a;
+  color: #fff;
 }
 
 .peace-yes:hover {
-  background: rgba(102, 187, 106, 0.5);
+  background: #81c784;
 }
 
 .peace-no {
-  background: rgba(255, 112, 67, 0.3);
+  background: #ff7043;
+  color: #fff;
 }
 
 .peace-no:hover {
-  background: rgba(255, 112, 67, 0.5);
+  background: #ff8a65;
 }
 
 #peace-result {
@@ -828,6 +1003,47 @@ body {
   justify-content: center;
 }
 
+/* SHIELD OVERLAY */
+#shield-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0,0,0,0.7);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#shield-overlay.hidden {
+  display: none;
+}
+
+#shield-modal {
+  background: linear-gradient(135deg, #1a1a2e, #16213e);
+  border: 2px solid rgba(179,136,255,0.3);
+  border-radius: 20px;
+  padding: 24px 28px;
+  max-width: 440px;
+  width: 90%;
+  text-align: center;
+}
+
+#shield-modal h2 { font-size: 22px; margin-bottom: 6px; }
+#shield-modal p { color: #aaa; font-size: 13px; margin-bottom: 14px; }
+
+#shield-god-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+#shield-cancel {
+  background: rgba(255,255,255,0.85);
+  color: #111;
+}
+
 /* END OVERLAY */
 #end-overlay {
   position: absolute;
@@ -866,6 +1082,21 @@ body {
   color: #aaa;
   font-size: 15px;
   margin-bottom: 20px;
+}
+
+#end-btn {
+  background: rgba(255,255,255,0.85);
+  color: #111;
+}
+
+#alliance-close {
+  background: rgba(255,255,255,0.85);
+  color: #111;
+}
+
+#peace-close {
+  background: rgba(255,255,255,0.85);
+  color: #111;
 }
 
 #animal-picker {

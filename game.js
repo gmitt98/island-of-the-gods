@@ -29,6 +29,16 @@ const ANIMALS = {
 };
 const ANIMAL_KEYS = Object.keys(ANIMALS);
 
+// Per-animal squad shape scaling (stretches the squad sphere)
+const ANIMAL_SQUAD_SCALE = {
+  wolf:  { x: 1.0, y: 0.8, z: 1.4 },  // lean, elongated
+  bear:  { x: 1.2, y: 0.9, z: 1.2 },  // wide, bulky
+  eagle: { x: 1.5, y: 0.5, z: 1.0 },  // flat, wide wingspan
+  snake: { x: 0.6, y: 0.6, z: 2.0 },  // long, thin
+  deer:  { x: 0.9, y: 1.3, z: 0.9 },  // tall
+  lion:  { x: 1.1, y: 1.0, z: 1.1 },  // slightly larger all around
+};
+
 // --- WORLD ---
 const WORLD_W = 6000;
 const WORLD_H = 6000;
@@ -72,12 +82,21 @@ let serverDayPhase = 0;
 let serverWeather = null;
 let serverNextMeetingAt = null;
 let serverAlliances = {};
+let serverEliminated = {};
+let serverSeason = null;
 let battleEffects = [];
 let visualEffects = [];
 let screenShakeAmount = 0;
 let battleParticles = [];
 let selectedAnimal = '';
 let tapHintHidden = false;
+
+// Weather/season particle state
+let weatherParticles = [];
+let seasonalParticleTimer = 0;
+let starMeshes = [];
+let moonMesh = null;
+let weatherFlashTimer = 0;
 
 // Input
 const keys = {};
@@ -282,6 +301,7 @@ function initThreeJS() {
   sharedGeo.particle = new THREE.SphereGeometry(1, 4, 3);
   sharedGeo.battleFx = new THREE.SphereGeometry(1, 6, 4);
 
+  buildStars();
   buildOceanMesh();
   buildIslandMesh();
   buildBeachMesh();
@@ -294,9 +314,41 @@ function initThreeJS() {
   setupPointerEvents();
 }
 
+// --- STARS & MOON ---
+function buildStars() {
+  const starMat = new THREE.SpriteMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+  });
+  for (let i = 0; i < 150; i++) {
+    const sprite = new THREE.Sprite(starMat.clone());
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.random() * Math.PI * 0.4; // upper hemisphere only
+    const r = 3500 + Math.random() * 500;
+    sprite.position.set(
+      Math.sin(phi) * Math.cos(theta) * r,
+      Math.cos(phi) * r,
+      Math.sin(phi) * Math.sin(theta) * r
+    );
+    const size = 3 + Math.random() * 5;
+    sprite.scale.set(size, size, 1);
+    scene.add(sprite);
+    starMeshes.push(sprite);
+  }
+  // Moon
+  const moonGeo = new THREE.SphereGeometry(40, 12, 8);
+  const moonMat = new THREE.MeshBasicMaterial({
+    color: 0xffffee, transparent: true, opacity: 0,
+  });
+  moonMesh = new THREE.Mesh(moonGeo, moonMat);
+  moonMesh.position.set(1500, 2500, -1500);
+  scene.add(moonMesh);
+}
+
 // --- OCEAN ---
 function buildOceanMesh() {
-  const geo = new THREE.PlaneGeometry(9000, 9000);
+  const geo = new THREE.PlaneGeometry(9000, 9000, 64, 64);
   const mat = new THREE.MeshPhongMaterial({
     color: 0x1565c0,
     shininess: 80,
@@ -306,26 +358,145 @@ function buildOceanMesh() {
   oceanMesh = new THREE.Mesh(geo, mat);
   oceanMesh.rotation.x = -Math.PI / 2;
   oceanMesh.position.y = -2;
+  // Store original vertex Y positions for wave animation
+  const posAttr = oceanMesh.geometry.attributes.position;
+  oceanMesh.userData.baseY = new Float32Array(posAttr.count);
+  for (let i = 0; i < posAttr.count; i++) {
+    oceanMesh.userData.baseY[i] = posAttr.getY(i);
+  }
   scene.add(oceanMesh);
 }
 
-// --- ISLAND TERRAIN ---
-function buildIslandMesh() {
-  const shape = new THREE.Shape();
-  const pts = island.points;
-  shape.moveTo(w2x(pts[0].x), -w2z(pts[0].y));
-  for (let i = 1; i < pts.length; i++) {
-    shape.lineTo(w2x(pts[i].x), -w2z(pts[i].y));
+/** Animate capture point flags and crystals. */
+function updateCapturePointAnimations() {
+  const t = Date.now() * 0.001;
+  for (const slot of cpSlots) {
+    if (slot.flag) slot.flag.rotation.y = Math.sin(t * 3) * 0.3;
+    if (slot.crystal) {
+      slot.crystal.rotation.y = t * 1.5;
+      slot.crystal.rotation.x = Math.sin(t * 0.7) * 0.3;
+      // Use stored base Y to avoid drift
+      if (slot.crystalBaseY === undefined) slot.crystalBaseY = slot.crystal.position.y;
+      slot.crystal.position.y = slot.crystalBaseY + Math.sin(t * 2) * 3;
+    }
   }
-  shape.closePath();
+}
 
-  const extrudeSettings = { depth: 30, bevelEnabled: true, bevelThickness: 5, bevelSize: 10, bevelSegments: 3 };
-  const geo = new THREE.ExtrudeGeometry(shape, extrudeSettings);
-  const mat = new THREE.MeshPhongMaterial({ color: 0x588157, flatShading: false });
+/** Animate ocean vertices each frame for wave effect. */
+function updateOceanWaves() {
+  if (!oceanMesh) return;
+  const posAttr = oceanMesh.geometry.attributes.position;
+  const baseY = oceanMesh.userData.baseY;
+  const t = Date.now() * 0.001;
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    const z = posAttr.getZ(i);
+    const wave = Math.sin(x * 0.008 + t * 1.2) * 3
+               + Math.sin(z * 0.006 + t * 0.9) * 2
+               + Math.sin((x + z) * 0.005 + t * 1.5) * 1.5;
+    posAttr.setY(i, baseY[i] + wave);
+  }
+  posAttr.needsUpdate = true;
+}
+
+// Height zone color palettes for low-poly terrain
+const TERRAIN_COLORS = {
+  water:     [[ 0.08, 0.25, 0.50 ], [ 0.06, 0.20, 0.45 ]],
+  sand:      [[ 0.91, 0.84, 0.64 ], [ 0.83, 0.75, 0.57 ], [ 0.80, 0.71, 0.49 ]],
+  grassLow:  [[ 0.29, 0.55, 0.25 ], [ 0.35, 0.62, 0.30 ], [ 0.42, 0.69, 0.34 ]],
+  grassHigh: [[ 0.24, 0.48, 0.21 ], [ 0.31, 0.55, 0.26 ], [ 0.18, 0.42, 0.17 ]],
+  rock:      [[ 0.48, 0.48, 0.48 ], [ 0.55, 0.55, 0.47 ], [ 0.42, 0.42, 0.38 ]],
+  snow:      [[ 0.92, 0.93, 0.96 ], [ 0.88, 0.88, 0.90 ], [ 0.96, 0.96, 0.98 ]],
+};
+
+/** Pick a random color from a zone palette. */
+function pickZoneColor(zone, rng) {
+  const palette = TERRAIN_COLORS[zone];
+  return palette[Math.floor(rng() * palette.length)];
+}
+
+/** Get terrain height at a local plane position, including mountain peaks. */
+function getTerrainHeight(wx, wz, rng) {
+  if (!isOnIsland(wx, wz)) return -30;
+  // Gentle rolling hills
+  const hill = Math.sin(wx * 0.005) * 5
+             + Math.sin(wz * 0.007 + 1) * 4
+             + Math.sin((wx + wz) * 0.004) * 3;
+  // Mountain contribution
+  const mtn = getElevation(wx, wz) * 0.35;
+  // Edge falloff
+  const edge = getIslandEdgeDist(wx, wz);
+  const edgeFactor = Math.min(1, edge * 5);
+  return Math.max((hill + mtn) * edgeFactor + (rng() - 0.5) * 2, -1);
+}
+
+/** Get color zone based on height. */
+function getHeightZone(h) {
+  if (h < -5) return 'water';
+  if (h < 1) return 'sand';
+  if (h < 15) return 'grassLow';
+  if (h < 40) return 'grassHigh';
+  if (h < 70) return 'rock';
+  return 'snow';
+}
+
+// --- ISLAND TERRAIN (low-poly with vertex colors per face) ---
+function buildIslandMesh() {
+  const planeSize = Math.max(ISLAND_RX, ISLAND_RY) * 2.5;
+  const segs = 80;
+  let geo = new THREE.PlaneGeometry(planeSize, planeSize, segs, segs);
+  const posAttr = geo.attributes.position;
+  const rng = mulberry32(777);
+
+  // Displace vertices by terrain height
+  for (let i = 0; i < posAttr.count; i++) {
+    const lx = posAttr.getX(i);
+    const lz = posAttr.getY(i);
+    const wx = lx + ISLAND_CX;
+    const wz = -lz + ISLAND_CY;
+    const h = getTerrainHeight(wx, wz, rng);
+    posAttr.setZ(i, h);
+  }
+
+  // Convert to non-indexed for flat faceted look
+  geo = geo.toNonIndexed();
+  geo.computeVertexNormals();
+
+  // Per-face vertex colors (every 3 verts = 1 triangle)
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const rng2 = mulberry32(888);
+  for (let f = 0; f < pos.count; f += 3) {
+    // Average height of face
+    const h = (pos.getZ(f) + pos.getZ(f + 1) + pos.getZ(f + 2)) / 3;
+    const zone = getHeightZone(h);
+    const col = pickZoneColor(zone, rng2);
+    // Small lightness variation per face
+    const vary = (rng2() - 0.5) * 0.04;
+    for (let v = 0; v < 3; v++) {
+      colors[(f + v) * 3] = col[0] + vary;
+      colors[(f + v) * 3 + 1] = col[1] + vary;
+      colors[(f + v) * 3 + 2] = col[2] + vary;
+    }
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+  const mat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    flatShading: true,
+  });
   islandMesh = new THREE.Mesh(geo, mat);
   islandMesh.rotation.x = -Math.PI / 2;
-  islandMesh.position.y = -20;
+  islandMesh.position.set(w2x(ISLAND_CX), 8, w2z(ISLAND_CY));
   scene.add(islandMesh);
+}
+
+/** Get approximate distance from point to island edge (0=edge, 1=center). */
+function getIslandEdgeDist(wx, wy) {
+  const dx = (wx - ISLAND_CX) / ISLAND_RX;
+  const dy = (wy - ISLAND_CY) / ISLAND_RY;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  return Math.max(0, 1 - d);
 }
 
 // --- BEACH ---
@@ -413,54 +584,129 @@ function getElevation(wx, wy) {
   return elev;
 }
 
+/** Build a smooth low-poly mountain cone with vertex colors for snow. */
+function buildLowPolyMountain(baseR, height, seed) {
+  // Use a cone with enough segments for low-poly feel, gentle vertex noise
+  const radialSegs = 8;
+  const heightSegs = 4;
+  const geo = new THREE.ConeGeometry(baseR, height, radialSegs, heightSegs);
+  const posAttr = geo.attributes.position;
+  const rng = mulberry32(seed);
+  const colors = [];
+
+  for (let i = 0; i < posAttr.count; i++) {
+    let x = posAttr.getX(i);
+    let y = posAttr.getY(i);
+    let z = posAttr.getZ(i);
+    // Add gentle noise to non-tip vertices for organic look
+    const heightRatio = (y + height / 2) / height; // 0=base, 1=tip
+    if (heightRatio < 0.95) {
+      const noiseScale = baseR * 0.12 * (1 - heightRatio);
+      x += (rng() - 0.5) * noiseScale;
+      z += (rng() - 0.5) * noiseScale;
+      y += (rng() - 0.5) * height * 0.04;
+    }
+    posAttr.setXYZ(i, x, y, z);
+    // Vertex colors: snow on top, grey-rock mid, dark base
+    if (heightRatio > 0.65) {
+      colors.push(0.92, 0.93, 0.96);
+    } else if (heightRatio > 0.35) {
+      colors.push(0.48, 0.45, 0.52);
+    } else {
+      colors.push(0.38, 0.36, 0.42);
+    }
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function buildMountainMesh() {
   mountainMeshes = [];
+  let seed = 100;
   for (const peak of MOUNTAIN_PEAKS) {
     const px = MOUNTAIN_RANGE_CX + peak.dx;
     const py = MOUNTAIN_RANGE_CY + peak.dy;
     const baseR = MOUNTAIN_BASE_R * peak.scale;
     const height = MOUNTAIN_BASE_H * peak.scale;
 
-    const geo = new THREE.ConeGeometry(baseR, height, 8);
-    const mat = new THREE.MeshPhongMaterial({ color: 0x6d6875, flatShading: true });
+    const geo = buildLowPolyMountain(baseR, height, seed++);
+    const mat = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      flatShading: true,
+    });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(w2x(px), height / 2 + 10, w2z(py));
     scene.add(mesh);
     mountainMeshes.push(mesh);
-
-    // Snow cap on taller peaks
-    if (peak.scale > 0.55) {
-      const snowGeo = new THREE.ConeGeometry(baseR * 0.3, height * 0.3, 8);
-      const snowMat = new THREE.MeshPhongMaterial({ color: 0xe0e0e0, flatShading: true });
-      const snow = new THREE.Mesh(snowGeo, snowMat);
-      snow.position.set(w2x(px), height * 0.78 + 10, w2z(py));
-      scene.add(snow);
-    }
   }
 }
 
 // --- TREES ---
-function buildTreeMeshes() {
-  // Share materials and geometries across all trees
-  const trunkMat = new THREE.MeshPhongMaterial({ color: 0x795548 });
-  const darkCanopyMat = new THREE.MeshPhongMaterial({ color: 0x2e7d32, flatShading: true });
-  const lightCanopyMat = new THREE.MeshPhongMaterial({ color: 0x388e3c, flatShading: true });
-  const trunkGeo = new THREE.CylinderGeometry(1.5, 2, 1, 4);
-  const canopyGeo = new THREE.SphereGeometry(1, 5, 4);
+let treeCanopyMats = { dark: null, light: null };
 
+// Season color palettes for trees and ground
+const SEASON_COLORS = {
+  spring: { dark: 0x4caf50, light: 0x81c784, ground: 0x588157 },
+  summer: { dark: 0x2e7d32, light: 0x388e3c, ground: 0x4a7c45 },
+  autumn: { dark: 0xbf360c, light: 0xe65100, ground: 0x7a6842 },
+  winter: { dark: 0x607d8b, light: 0x90a4ae, ground: 0x6b7b5e },
+};
+let currentSeasonId = null;
+
+function buildTreeMeshes() {
+  // Materials — use Lambert for better perf on mobile
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5d4037 });
+  treeCanopyMats.dark = new THREE.MeshLambertMaterial({ color: 0x2e7d32, flatShading: true });
+  treeCanopyMats.light = new THREE.MeshLambertMaterial({ color: 0x43a047, flatShading: true });
+  const trunkGeo = new THREE.CylinderGeometry(1, 1.8, 1, 5);
+  // Layered pine cone geometries (non-indexed for faceted look)
+  const pineLayerGeo = new THREE.ConeGeometry(1, 1, 6).toNonIndexed();
+
+  const rng = mulberry32(99);
   for (const tree of trees) {
+    const mat = tree.dark ? treeCanopyMats.dark : treeCanopyMats.light;
+    const tx = w2x(tree.x);
+    const tz = w2z(tree.y);
+    const s = tree.size;
+
+    // Trunk
     const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-    trunk.scale.set(1, tree.size * 0.6, 1);
-    trunk.position.set(w2x(tree.x), tree.size * 0.3 + 10, w2z(tree.y));
+    const trunkH = s * 0.5;
+    trunk.scale.set(1.2, trunkH, 1.2);
+    trunk.position.set(tx, trunkH * 0.5 + 10, tz);
     scene.add(trunk);
 
-    const canopy = new THREE.Mesh(canopyGeo, tree.dark ? darkCanopyMat : lightCanopyMat);
-    canopy.scale.set(tree.size, tree.size, tree.size);
-    canopy.position.set(w2x(tree.x), tree.size * 0.6 + 10, w2z(tree.y));
-    scene.add(canopy);
-
-    treeMeshes.push({ trunk, canopy });
+    // 3 layered pine cone tiers, each smaller and offset up
+    const layers = [];
+    for (let i = 0; i < 3; i++) {
+      const layer = new THREE.Mesh(pineLayerGeo, mat);
+      const tierScale = 1 - i * 0.25;
+      const layerW = s * tierScale * 0.9;
+      const layerH = s * tierScale * 0.8;
+      layer.scale.set(layerW, layerH, layerW);
+      const yPos = trunkH + i * s * 0.3 + s * 0.2 + 10;
+      layer.position.set(tx, yPos, tz);
+      layer.rotation.y = rng() * Math.PI * 2;
+      scene.add(layer);
+      layers.push(layer);
+    }
+    treeMeshes.push({ trunk, layers });
   }
+}
+
+function updateSeasonVisuals() {
+  if (!serverSeason || !serverSeason.id) return;
+  if (serverSeason.id === currentSeasonId) return;
+  currentSeasonId = serverSeason.id;
+
+  const colors = SEASON_COLORS[currentSeasonId] || SEASON_COLORS.summer;
+  if (treeCanopyMats.dark) treeCanopyMats.dark.color.setHex(colors.dark);
+  if (treeCanopyMats.light) treeCanopyMats.light.color.setHex(colors.light);
+  if (islandMesh) islandMesh.material.color.setHex(colors.ground);
+
+  // Seasonal particles state
+  seasonalParticleTimer = 0;
 }
 
 // --- BASES ---
@@ -486,35 +732,231 @@ function buildBaseMeshes() {
     ring.position.set(w2x(base.x), 12, w2z(base.y));
     scene.add(ring);
 
-    const pillarGeo = new THREE.CylinderGeometry(3, 3, 60, 8);
+    // Beacon pillar — wider cone with additive blending
+    const pillarGeo = new THREE.ConeGeometry(12, 120, 8);
     const pillarMat = new THREE.MeshBasicMaterial({
       color: god.hex,
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.35,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
     const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-    pillar.position.set(w2x(base.x), 40, w2z(base.y));
+    pillar.position.set(w2x(base.x), 70, w2z(base.y));
     scene.add(pillar);
 
-    baseMeshes[key] = { platform: mesh, ring, pillar };
+    // Elemental decorations
+    const decos = buildBaseDecorations(key, base, god);
+    baseMeshes[key] = { platform: mesh, ring, pillar, decos };
 
     const baseLabel = makeTextSprite(god.icon + ' ' + god.name, god.color, 26);
-    baseLabel.position.set(w2x(base.x), 85, w2z(base.y));
+    baseLabel.position.set(w2x(base.x), 140, w2z(base.y));
     scene.add(baseLabel);
     baseLabels[key] = baseLabel;
   }
 }
 
+/** Build element-specific decorations around each base. */
+function buildBaseDecorations(godKey, base, god) {
+  const bx = w2x(base.x);
+  const bz = w2z(base.y);
+  const meshes = [];
+
+  switch (godKey) {
+    case 'fire': {
+      // 4 torch pillars around base
+      for (let i = 0; i < 4; i++) {
+        const angle = (i / 4) * Math.PI * 2;
+        const tx = bx + Math.cos(angle) * 52;
+        const tz = bz + Math.sin(angle) * 52;
+        const torchGeo = new THREE.ConeGeometry(3, 20, 5);
+        const torchMat = new THREE.MeshPhongMaterial({ color: 0xff4500, emissive: 0xff2200, emissiveIntensity: 0.5 });
+        const torch = new THREE.Mesh(torchGeo, torchMat);
+        torch.position.set(tx, 25, tz);
+        scene.add(torch);
+        meshes.push(torch);
+      }
+      break;
+    }
+    case 'water': {
+      // Water ring moat
+      const moatGeo = new THREE.TorusGeometry(55, 4, 8, 24);
+      const moatMat = new THREE.MeshPhongMaterial({ color: 0x2196f3, transparent: true, opacity: 0.5 });
+      const moat = new THREE.Mesh(moatGeo, moatMat);
+      moat.rotation.x = -Math.PI / 2;
+      moat.position.set(bx, 11, bz);
+      scene.add(moat);
+      meshes.push(moat);
+      break;
+    }
+    case 'plant': {
+      // Ring of small trees
+      for (let i = 0; i < 6; i++) {
+        const angle = (i / 6) * Math.PI * 2;
+        const tx = bx + Math.cos(angle) * 55;
+        const tz = bz + Math.sin(angle) * 55;
+        const tGeo = new THREE.ConeGeometry(5, 18, 5);
+        const tMat = new THREE.MeshPhongMaterial({ color: 0x2e7d32, flatShading: true });
+        const t = new THREE.Mesh(tGeo, tMat);
+        t.position.set(tx, 20, tz);
+        scene.add(t);
+        meshes.push(t);
+      }
+      break;
+    }
+    case 'electricity': {
+      // Lightning rod spikes
+      for (let i = 0; i < 3; i++) {
+        const angle = (i / 3) * Math.PI * 2 + 0.5;
+        const tx = bx + Math.cos(angle) * 48;
+        const tz = bz + Math.sin(angle) * 48;
+        const rodGeo = new THREE.CylinderGeometry(0.5, 2, 40, 4);
+        const rodMat = new THREE.MeshPhongMaterial({ color: 0xffd54f, emissive: 0xffd54f, emissiveIntensity: 0.3 });
+        const rod = new THREE.Mesh(rodGeo, rodMat);
+        rod.position.set(tx, 30, tz);
+        scene.add(rod);
+        meshes.push(rod);
+      }
+      break;
+    }
+    case 'spirit': {
+      // Floating orbs orbiting the base (updated in game loop)
+      for (let i = 0; i < 5; i++) {
+        const orbGeo = new THREE.SphereGeometry(3, 6, 4);
+        const orbMat = new THREE.MeshBasicMaterial({
+          color: 0xb388ff, transparent: true, opacity: 0.5,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        });
+        const orb = new THREE.Mesh(orbGeo, orbMat);
+        orb.userData.orbitIndex = i;
+        orb.userData.baseX = bx;
+        orb.userData.baseZ = bz;
+        scene.add(orb);
+        meshes.push(orb);
+      }
+      break;
+    }
+    case 'air': {
+      // Spinning disc particles
+      for (let i = 0; i < 4; i++) {
+        const discGeo = new THREE.CircleGeometry(6, 8);
+        const discMat = new THREE.MeshBasicMaterial({
+          color: 0xb0bec5, transparent: true, opacity: 0.3, side: THREE.DoubleSide,
+        });
+        const disc = new THREE.Mesh(discGeo, discMat);
+        disc.userData.orbitIndex = i;
+        disc.userData.baseX = bx;
+        disc.userData.baseZ = bz;
+        scene.add(disc);
+        meshes.push(disc);
+      }
+      break;
+    }
+  }
+  return meshes;
+}
+
+/** Animate elemental base decorations each frame. */
+function updateBaseDecorations() {
+  const t = Date.now() * 0.001;
+  for (const key of GOD_KEYS) {
+    const bm = baseMeshes[key];
+    if (!bm || !bm.decos) continue;
+    if (key === 'spirit') {
+      for (const orb of bm.decos) {
+        const i = orb.userData.orbitIndex;
+        const angle = t * 0.8 + (i / 5) * Math.PI * 2;
+        orb.position.set(
+          orb.userData.baseX + Math.cos(angle) * 50,
+          30 + Math.sin(t * 1.5 + i) * 8,
+          orb.userData.baseZ + Math.sin(angle) * 50
+        );
+      }
+    }
+    if (key === 'air') {
+      for (const disc of bm.decos) {
+        const i = disc.userData.orbitIndex;
+        const angle = t * 1.2 + (i / 4) * Math.PI * 2;
+        disc.position.set(
+          disc.userData.baseX + Math.cos(angle) * 45,
+          20 + Math.sin(t * 2 + i * 2) * 10,
+          disc.userData.baseZ + Math.sin(angle) * 45
+        );
+        disc.rotation.x = t + i;
+        disc.rotation.y = t * 0.5 + i;
+      }
+    }
+  }
+}
+
 // --- DYNAMIC MESHES ---
+/** Create a god-specific body geometry for visual distinction. */
+function createGodBodyGeo(godKey) {
+  switch (godKey) {
+    case 'fire': {
+      // Flame teardrop: lathe geometry
+      const pts = [];
+      for (let i = 0; i <= 10; i++) {
+        const t = i / 10;
+        const r = Math.sin(t * Math.PI) * PLAYER_RADIUS * (1 - t * 0.3);
+        pts.push(new THREE.Vector2(r, t * PLAYER_RADIUS * 2.2 - PLAYER_RADIUS));
+      }
+      pts.push(new THREE.Vector2(0, PLAYER_RADIUS * 1.3));
+      return new THREE.LatheGeometry(pts, 10);
+    }
+    case 'water': {
+      // Water droplet: vertically squished sphere
+      const geo = new THREE.SphereGeometry(PLAYER_RADIUS, 12, 10);
+      geo.scale(1, 0.7, 1);
+      return geo;
+    }
+    case 'electricity': {
+      // Spiky star: octahedron with displaced vertices
+      const geo = new THREE.OctahedronGeometry(PLAYER_RADIUS, 1);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const len = Math.sqrt(pos.getX(i) ** 2 + pos.getY(i) ** 2 + pos.getZ(i) ** 2);
+        if (len > 0) {
+          const spike = (i % 3 === 0) ? 1.4 : 0.85;
+          pos.setXYZ(i, pos.getX(i) / len * PLAYER_RADIUS * spike,
+                        pos.getY(i) / len * PLAYER_RADIUS * spike,
+                        pos.getZ(i) / len * PLAYER_RADIUS * spike);
+        }
+      }
+      geo.computeVertexNormals();
+      return geo;
+    }
+    case 'spirit': {
+      // Translucent orb — same sphere, material handles transparency
+      return new THREE.SphereGeometry(PLAYER_RADIUS, 12, 10);
+    }
+    case 'plant': {
+      // Organic: dodecahedron
+      return new THREE.DodecahedronGeometry(PLAYER_RADIUS, 0);
+    }
+    case 'air': {
+      // Wispy: flattened wide sphere
+      const geo = new THREE.SphereGeometry(PLAYER_RADIUS, 12, 10);
+      geo.scale(1.3, 0.6, 1.3);
+      return geo;
+    }
+    default:
+      return new THREE.SphereGeometry(PLAYER_RADIUS, 12, 10);
+  }
+}
+
 function getOrCreatePlayerMesh(godKey) {
   if (playerMeshes[godKey]) return playerMeshes[godKey];
 
   const god = GODS[godKey];
-  const bodyGeo = new THREE.SphereGeometry(PLAYER_RADIUS, 12, 10);
+  const bodyGeo = createGodBodyGeo(godKey);
+  const isSpirit = godKey === 'spirit';
   const bodyMat = new THREE.MeshPhongMaterial({
     color: god.hex,
     emissive: god.hex,
-    emissiveIntensity: 0.2,
+    emissiveIntensity: isSpirit ? 0.4 : 0.2,
+    transparent: isSpirit,
+    opacity: isSpirit ? 0.6 : 1.0,
   });
   const body = new THREE.Mesh(bodyGeo, bodyMat);
 
@@ -527,6 +969,14 @@ function getOrCreatePlayerMesh(godKey) {
   const group = new THREE.Group();
   group.add(body);
   group.add(halo);
+
+  // Ground selection ring for current player
+  const selectGeo = new THREE.TorusGeometry(PLAYER_RADIUS * 1.2, 1.5, 6, 24);
+  const selectMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0 });
+  const selectRing = new THREE.Mesh(selectGeo, selectMat);
+  selectRing.rotation.x = -Math.PI / 2;
+  selectRing.position.y = -PLAYER_RADIUS + 12;
+  group.add(selectRing);
 
   const shadowGeo = new THREE.CircleGeometry(PLAYER_RADIUS * 0.8, 12);
   const shadowMat = new THREE.MeshBasicMaterial({
@@ -650,8 +1100,9 @@ function updateSquadMeshes() {
     const baseY = 18 + sqElev + Math.sin(Date.now() * 0.005 + sq.x) * 2;
     const slot = getSquadSlot();
 
-    // Sphere — scale instead of new geometry
-    slot.sphere.scale.set(radius, radius, radius);
+    // Sphere — scale with animal-specific proportions
+    const animalScale = ANIMAL_SQUAD_SCALE[sq.animal] || { x: 1, y: 1, z: 1 };
+    slot.sphere.scale.set(radius * animalScale.x, radius * animalScale.y, radius * animalScale.z);
     slot.sphere.material.color.set(color);
     slot.sphere.material.emissive.set(color);
     slot.sphere.position.set(w2x(sq.x), baseY, w2z(sq.y));
@@ -704,9 +1155,9 @@ function buildCapturePointMeshes() {
   for (const cp of serverCapturePoints) {
     const oc = cp.owner && GODS[cp.owner] ? GODS[cp.owner].hex : 0x888888;
     const cpElev = getElevation(cp.x, cp.y);
-    // Territory circle
+    // Territory circle — more visible
     const tGeo = new THREE.CircleGeometry(80, 16);
-    const tMat = new THREE.MeshBasicMaterial({ color: oc, transparent: true, opacity: cp.owner ? 0.18 : 0.08 });
+    const tMat = new THREE.MeshBasicMaterial({ color: oc, transparent: true, opacity: cp.owner ? 0.3 : 0.15 });
     const terr = new THREE.Mesh(tGeo, tMat);
     terr.rotation.x = -Math.PI / 2;
     terr.position.set(w2x(cp.x), 11 + cpElev, w2z(cp.y));
@@ -718,28 +1169,37 @@ function buildCapturePointMeshes() {
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(w2x(cp.x), 11.5 + cpElev, w2z(cp.y));
     scene.add(ring); cpMeshPool.push(ring);
-    // Pole
-    const pGeo = new THREE.CylinderGeometry(1, 1, 55, 6);
+    // Thicker pole
+    const pGeo = new THREE.CylinderGeometry(2.5, 2.5, 55, 6);
     const pMat = new THREE.MeshPhongMaterial({ color: 0x8d6e63 });
     const pole = new THREE.Mesh(pGeo, pMat);
     pole.position.set(w2x(cp.x), 37 + cpElev, w2z(cp.y));
     scene.add(pole); cpMeshPool.push(pole);
-    // Flag
+    // Flag (animated in game loop)
     const fGeo = new THREE.PlaneGeometry(24, 14);
     const fMat = new THREE.MeshBasicMaterial({ color: oc, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
     const flag = new THREE.Mesh(fGeo, fMat);
     flag.position.set(w2x(cp.x) + 13, 58 + cpElev, w2z(cp.y));
     scene.add(flag); cpMeshPool.push(flag);
+    // Floating crystal above pole
+    const cGeo = new THREE.OctahedronGeometry(8, 0);
+    const cMat = new THREE.MeshPhongMaterial({
+      color: oc, emissive: oc, emissiveIntensity: 0.3,
+      transparent: true, opacity: 0.8,
+    });
+    const crystal = new THREE.Mesh(cGeo, cMat);
+    crystal.position.set(w2x(cp.x), 72 + cpElev, w2z(cp.y));
+    scene.add(crystal); cpMeshPool.push(crystal);
     // Name label
     const nLabel = makeTextSprite(cp.name, '#ffffff', 24);
-    nLabel.position.set(w2x(cp.x), 78 + cpElev, w2z(cp.y));
+    nLabel.position.set(w2x(cp.x), 90 + cpElev, w2z(cp.y));
     scene.add(nLabel); cpMeshPool.push(nLabel);
     // Bonus label
     const bLabel = makeTextSprite('+' + cp.troopBonus + ' troops  +' + cp.goldBonus + ' gold', '#ffd54f', 20);
-    bLabel.position.set(w2x(cp.x), 68 + cpElev, w2z(cp.y));
+    bLabel.position.set(w2x(cp.x), 82 + cpElev, w2z(cp.y));
     scene.add(bLabel); cpMeshPool.push(bLabel);
 
-    cpSlots.push({ territory: terr, ring, flag, lastOwner: cp.owner || '' });
+    cpSlots.push({ territory: terr, ring, flag, crystal, lastOwner: cp.owner || '' });
   }
 }
 
@@ -762,9 +1222,13 @@ function updateCapturePointMeshes() {
     slot.lastOwner = newOwner;
     const oc = cp.owner && GODS[cp.owner] ? GODS[cp.owner].hex : 0x888888;
     slot.territory.material.color.set(oc);
-    slot.territory.material.opacity = cp.owner ? 0.18 : 0.08;
+    slot.territory.material.opacity = cp.owner ? 0.3 : 0.15;
     slot.ring.material.color.set(oc);
     slot.flag.material.color.set(oc);
+    if (slot.crystal) {
+      slot.crystal.material.color.set(oc);
+      slot.crystal.material.emissive.set(oc);
+    }
   }
 }
 
@@ -796,35 +1260,140 @@ function updateEffectMeshes() {
 
   for (const fx of battleEffects) {
     const mesh = getFxMesh();
-    const s = 10 + (1 - fx.life) * 15;
-    mesh.scale.set(s, s, s);
-    mesh.material.color.set(0xff4444);
-    mesh.material.opacity = fx.life * 0.6;
-    mesh.position.set(w2x(fx.x), 30 + (1 - fx.life) * 20, w2z(fx.y));
+    if (fx.isShockwave) {
+      // Expanding flat ring
+      const s = 5 + (1 - fx.life) * 40;
+      mesh.scale.set(s, 1, s);
+      mesh.material.color.set(0xffffff);
+      mesh.material.opacity = fx.life * 0.5;
+      mesh.position.set(w2x(fx.x), 13, w2z(fx.y));
+    } else {
+      // Flash sphere
+      const s = 10 + (1 - fx.life) * 15;
+      mesh.scale.set(s, s, s);
+      mesh.material.color.set(0xff4444);
+      mesh.material.opacity = fx.life * 0.6;
+      mesh.position.set(w2x(fx.x), 30 + (1 - fx.life) * 20, w2z(fx.y));
+    }
   }
 
   for (const fx of visualEffects) {
-    const mesh = getFxMesh();
-    const s = 20 + (1 - fx.life) * 30;
-    mesh.scale.set(s, s, s);
-    mesh.material.color.set(FX_COLORS[fx.kind] || 0xffffff);
-    mesh.material.opacity = fx.life * 0.5;
-    mesh.position.set(w2x(fx.x), 30 + (1 - fx.life) * 40, w2z(fx.y));
+    const color = FX_COLORS[fx.kind] || 0xffffff;
+    const progress = 1 - fx.life;
+    if (fx.kind === 'tornado') {
+      // Rotating cone that grows
+      const mesh = getFxMesh();
+      const s = 15 + progress * 25;
+      mesh.scale.set(s * 0.5, s * 1.5, s * 0.5);
+      mesh.material.color.set(color);
+      mesh.material.opacity = fx.life * 0.5;
+      mesh.rotation.y = Date.now() * 0.01;
+      mesh.position.set(w2x(fx.x), 20 + progress * 60, w2z(fx.y));
+    } else if (fx.kind === 'wave' || fx.kind === 'flood') {
+      // Expanding flat ring on ground
+      const mesh = getFxMesh();
+      const s = 10 + progress * 80;
+      mesh.scale.set(s, 2, s);
+      mesh.material.color.set(color);
+      mesh.material.opacity = fx.life * 0.4;
+      mesh.position.set(w2x(fx.x), 15, w2z(fx.y));
+    } else if (fx.kind === 'lightning') {
+      // Bright vertical bolt from sky
+      const mesh = getFxMesh();
+      mesh.scale.set(3, 80 + progress * 40, 3);
+      mesh.material.color.set(0xffffff);
+      mesh.material.opacity = fx.life * 0.9;
+      mesh.position.set(w2x(fx.x), 60, w2z(fx.y));
+      // Secondary glow
+      const glow = getFxMesh();
+      const gs = 10 + progress * 20;
+      glow.scale.set(gs, gs, gs);
+      glow.material.color.set(color);
+      glow.material.opacity = fx.life * 0.4;
+      glow.position.set(w2x(fx.x), 15, w2z(fx.y));
+    } else if (fx.kind === 'fire' || fx.kind === 'volcano') {
+      // Upward burst particles
+      for (let i = 0; i < 3; i++) {
+        const mesh = getFxMesh();
+        const s = 5 + progress * 10;
+        mesh.scale.set(s, s, s);
+        mesh.material.color.set(i === 0 ? 0xff4500 : 0xff8800);
+        mesh.material.opacity = fx.life * 0.6;
+        mesh.position.set(
+          w2x(fx.x) + Math.sin(Date.now() * 0.01 + i * 2) * 10,
+          20 + progress * 60 + i * 15,
+          w2z(fx.y) + Math.cos(Date.now() * 0.01 + i * 2) * 10
+        );
+      }
+    } else if (fx.kind === 'shield' || fx.kind === 'shield_block') {
+      // Dome shape
+      const mesh = getFxMesh();
+      const s = 30 + progress * 15;
+      mesh.scale.set(s, s * 0.6, s);
+      mesh.material.color.set(color);
+      mesh.material.opacity = fx.life * 0.3;
+      mesh.position.set(w2x(fx.x), 25, w2z(fx.y));
+    } else if (fx.kind === 'overgrowth') {
+      // Green expanding ring
+      const mesh = getFxMesh();
+      const s = 10 + progress * 60;
+      mesh.scale.set(s, 3, s);
+      mesh.material.color.set(color);
+      mesh.material.opacity = fx.life * 0.4;
+      mesh.position.set(w2x(fx.x), 12, w2z(fx.y));
+    } else {
+      // Default: expanding sphere
+      const mesh = getFxMesh();
+      const s = 20 + progress * 30;
+      mesh.scale.set(s, s, s);
+      mesh.material.color.set(color);
+      mesh.material.opacity = fx.life * 0.5;
+      mesh.position.set(w2x(fx.x), 30 + progress * 40, w2z(fx.y));
+    }
   }
 
   for (const p of battleParticles) {
     const mesh = getFxMesh();
     const pElev = getElevation(p.x, p.y);
-    const s = 2 + p.life * 2;
+    const pSize = (p.size || 2);
+    const s = pSize + p.life * pSize;
     mesh.scale.set(s, s, s);
     mesh.material.color.set(p.color);
     mesh.material.opacity = p.life * 0.8;
-    mesh.position.set(w2x(p.x), 18 + pElev + (1 - p.life) * 20, w2z(p.y));
+    mesh.position.set(w2x(p.x), 18 + pElev + (1 - p.life) * 25, w2z(p.y));
   }
+
+  // Weather particles also rendered in the fx pool
+  renderWeatherFx();
 
   // Hide unused pool meshes
   for (let i = fxPoolIdx; i < fxMeshPool.length; i++) {
     fxMeshPool[i].visible = false;
+  }
+}
+
+/** Render weather particles into the fx mesh pool. Called from updateEffectMeshes. */
+function renderWeatherFx() {
+  for (const wp of weatherParticles) {
+    const mesh = getFxMesh();
+    if (wp.type === 'rain') {
+      mesh.scale.set(0.5, 4, 0.5);
+      mesh.material.color.set(0x6699cc);
+      mesh.material.opacity = wp.life * 0.4;
+    } else if (wp.type === 'wind') {
+      mesh.scale.set(3, 0.5, 0.5);
+      mesh.material.color.set(0xcccccc);
+      mesh.material.opacity = wp.life * 0.3;
+    } else if (wp.type === 'growth') {
+      mesh.scale.set(2, 2, 2);
+      mesh.material.color.set(0x66bb6a);
+      mesh.material.opacity = wp.life * 0.5;
+    } else {
+      mesh.scale.set(1, 1, 1);
+      mesh.material.color.set(0xffffff);
+      mesh.material.opacity = wp.life * 0.3;
+    }
+    mesh.position.set(wp.x, wp.y, wp.z);
   }
 }
 
@@ -851,6 +1420,16 @@ function updateDayNightVisuals() {
     const oB = 0xc0 / 255 + (0x40 / 255 - 0xc0 / 255) * totalDarkness;
     oceanMesh.material.color.setRGB(oR, oG, oB);
   }
+
+  // Stars fade in at night
+  const starOpacity = Math.max(0, totalDarkness - 0.3) / 0.7;
+  for (const star of starMeshes) {
+    star.material.opacity = starOpacity * (0.3 + Math.random() * 0.1);
+  }
+  // Moon
+  if (moonMesh) {
+    moonMesh.material.opacity = starOpacity * 0.8;
+  }
 }
 
 // --- 3D SCENE UPDATE ---
@@ -863,12 +1442,20 @@ function updateThreeScene() {
     group.position.set(w2x(p.x), PLAYER_RADIUS + 10 + elev, w2z(p.y));
 
     const isMe = p.godKey === chosenGod;
+    // children: [0] body, [1] halo, [2] selectRing, [3] shadow, [4] nameSprite
     if (isMe) {
       group.children[1].material.color.set(0xffffff);
       group.scale.set(1.15, 1.15, 1.15);
+      // Pulse selection ring
+      const selectRing = group.children[2];
+      if (selectRing) {
+        selectRing.material.opacity = 0.4 + Math.sin(Date.now() * 0.004) * 0.3;
+      }
     } else {
       group.children[1].material.color.set(god.hex);
       group.scale.set(1, 1, 1);
+      const selectRing = group.children[2];
+      if (selectRing) selectRing.material.opacity = 0;
     }
 
     group.position.y += Math.sin(Date.now() * 0.003 + p.x) * 2;
@@ -878,6 +1465,7 @@ function updateThreeScene() {
   updateCapturePointMeshes();
   updateEffectMeshes();
   updateDayNightVisuals();
+  updateSeasonVisuals();
   cleanupPlayerMeshes();
 
   for (const key of GOD_KEYS) {
@@ -981,6 +1569,13 @@ function updateHUD() {
   }
   document.getElementById('power-btn').title = GOD_POWER_DESCS[chosenGod] || '';
 
+  // Season indicator
+  const seasonEl = document.getElementById("season-indicator");
+  if (serverSeason) {
+    seasonEl.textContent = serverSeason.icon + " " + serverSeason.name;
+    seasonEl.title = serverSeason.desc;
+  }
+
   // Day/night indicator
   const dnEl = document.getElementById("day-night-indicator");
   const night = serverDayPhase > 0.5;
@@ -999,15 +1594,53 @@ function updateHUD() {
   const myAlly = serverAlliances[chosenGod];
   if (myAlly && GODS[myAlly]) {
     allianceInfo.textContent = "Allied: " + GODS[myAlly].icon + " " + GODS[myAlly].name;
-    allianceInfo.style.display = "";
+    allianceInfo.style.visibility = "visible";
   } else {
-    allianceInfo.style.display = "none";
+    allianceInfo.style.visibility = "hidden";
+  }
+
+  // Scoreboard — show all gods' troops, sorted by troop count
+  const sb = document.getElementById("scoreboard");
+  if (sb) {
+    const entries = GOD_KEYS
+      .filter(k => serverTakenGods.includes(k))
+      .map(k => ({
+        key: k,
+        icon: GODS[k]?.icon || "?",
+        name: GODS[k]?.name || k,
+        troops: serverTroops[k] || 0,
+        gold: serverGold[k] || 0,
+        points: (serverCapturePoints || []).filter(cp => cp.owner === k).length,
+        dead: !!serverEliminated[k],
+      }))
+      .sort((a, b) => {
+        if (a.dead !== b.dead) return a.dead ? 1 : -1;
+        return b.troops - a.troops;
+      });
+
+    sb.innerHTML = '<div class="sb-header"><span class="sb-icon"></span><span class="sb-name">God</span><span class="sb-stat">Troops</span><span class="sb-stat">Gold</span><span class="sb-stat">Pts</span></div>' + entries.map(e => {
+      const isMe = e.key === chosenGod;
+      if (e.dead) {
+        return `<div class="sb-row sb-dead">` +
+          `<span class="sb-icon sb-dead-x">X</span>` +
+          `<span class="sb-name">${e.name}</span>` +
+          `<span class="sb-stat sb-dead-out">OUT</span>` +
+          `</div>`;
+      }
+      return `<div class="sb-row${isMe ? " sb-me" : ""}">` +
+        `<span class="sb-icon">${e.icon}</span>` +
+        `<span class="sb-name">${e.name}</span>` +
+        `<span class="sb-stat">🗡️${e.troops}</span>` +
+        `<span class="sb-stat">💰${e.gold}</span>` +
+        `<span class="sb-stat">⚑${e.points}</span>` +
+        `</div>`;
+    }).join("");
   }
 }
 
 function updateBattleEffects() {
   for (let i = battleEffects.length - 1; i >= 0; i--) {
-    battleEffects[i].life -= 0.02;
+    battleEffects[i].life -= 0.012;
     if (battleEffects[i].life <= 0) battleEffects.splice(i, 1);
   }
 }
@@ -1124,16 +1757,21 @@ function screenToWorld3D(clientX, clientY) {
 }
 
 function spawnBattleParticles(wx, wy, color) {
-  for (let i = 0; i < 10; i++) {
+  // More particles, varied sizes, higher speed
+  for (let i = 0; i < 20; i++) {
     const angle = Math.random() * Math.PI * 2;
-    const speed = 1 + Math.random() * 3;
+    const speed = 2 + Math.random() * 5;
     battleParticles.push({
       x: wx, y: wy,
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
-      life: 1, color: color || 0xffffff,
+      life: 1,
+      color: color || 0xffffff,
+      size: 1 + Math.random() * 3,
     });
   }
+  // Shockwave ring effect
+  battleEffects.push({ x: wx, y: wy, life: 1, isShockwave: true });
 }
 
 function updateBattleParticles() {
@@ -1143,6 +1781,76 @@ function updateBattleParticles() {
     p.life -= 0.03;
   }
   battleParticles = battleParticles.filter(p => p.life > 0);
+}
+
+// --- WEATHER PARTICLES ---
+/** Spawn and update 3D weather particles based on current serverWeather. */
+function updateWeatherParticles() {
+  if (!serverWeather) {
+    // Clear weather particles when no weather
+    weatherParticles = [];
+    weatherFlashTimer = 0;
+    return;
+  }
+
+  const name = serverWeather.name || '';
+  const camX = camera.position.x;
+  const camZ = camera.position.z;
+
+  // Spawn new particles
+  if (name.includes('Rain') || name.includes('rain')) {
+    for (let i = 0; i < 5; i++) {
+      weatherParticles.push({
+        x: camX + (Math.random() - 0.5) * 800,
+        y: 300 + Math.random() * 100,
+        z: camZ + (Math.random() - 0.5) * 800,
+        vx: 0, vy: -8 - Math.random() * 4, vz: 0,
+        life: 1, type: 'rain',
+      });
+    }
+  } else if (name.includes('Wind') || name.includes('wind')) {
+    for (let i = 0; i < 3; i++) {
+      weatherParticles.push({
+        x: camX - 400,
+        y: 20 + Math.random() * 80,
+        z: camZ + (Math.random() - 0.5) * 600,
+        vx: 6 + Math.random() * 4, vy: Math.random() - 0.5, vz: Math.random() * 2,
+        life: 1, type: 'wind',
+      });
+    }
+  } else if (name.includes('Lightning') || name.includes('lightning')) {
+    // Occasional flash
+    weatherFlashTimer -= 1;
+    if (weatherFlashTimer <= 0) {
+      weatherFlashTimer = 60 + Math.floor(Math.random() * 120);
+      // Brief screen flash via overlay
+      const flash = document.getElementById('weather-flash');
+      if (flash) {
+        flash.style.opacity = '0.3';
+        setTimeout(function() { flash.style.opacity = '0'; }, 100);
+      }
+    }
+  } else if (name.includes('Growth') || name.includes('growth')) {
+    for (let i = 0; i < 2; i++) {
+      weatherParticles.push({
+        x: camX + (Math.random() - 0.5) * 600,
+        y: 12,
+        z: camZ + (Math.random() - 0.5) * 600,
+        vx: 0, vy: 1.5 + Math.random() * 2, vz: 0,
+        life: 1, type: 'growth',
+      });
+    }
+  }
+
+  // Update existing particles
+  for (const wp of weatherParticles) {
+    wp.x += wp.vx;
+    wp.y += wp.vy;
+    wp.z += wp.vz;
+    wp.life -= 0.02;
+  }
+  weatherParticles = weatherParticles.filter(function(p) { return p.life > 0 && p.y > -10; });
+  // Rendering happens in updateEffectMeshes -> renderWeatherFx
 }
 
 // --- GAME LOOP ---
@@ -1159,6 +1867,14 @@ function gameLoop() {
   updateBattleParticles();
   updateVisualEffects();
   updateThreeScene();
+  updateBaseDecorations();
+  updateCapturePointAnimations();
+  updateWeatherParticles();
+
+  // Animate ocean every other frame for perf
+  if (frameCount % 2 === 0) {
+    updateOceanWaves();
+  }
 
   // Throttle expensive non-critical updates
   if (frameCount % 3 === 0) {
@@ -1181,8 +1897,12 @@ function connectToServer() {
   };
 
   ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
-    handleServerMessage(msg);
+    try {
+      const msg = JSON.parse(event.data);
+      handleServerMessage(msg);
+    } catch (err) {
+      console.error("Failed to parse server message:", err);
+    }
   };
 
   ws.onclose = () => {
@@ -1215,6 +1935,8 @@ function handleServerMessage(msg) {
       serverWeather = msg.weather || null;
       serverNextMeetingAt = msg.nextMeetingAt || null;
       serverAlliances = msg.alliances || {};
+      serverEliminated = msg.eliminated || {};
+      serverSeason = msg.season || null;
       if (titleScreen.classList.contains("active")) {
         updateGodCardAvailability();
       }
@@ -1249,6 +1971,15 @@ function handleServerMessage(msg) {
       spawnBattleParticles(msg.x, msg.y, GODS[msg.colorA] ? GODS[msg.colorA].hex : 0xffffff);
       spawnBattleParticles(msg.x, msg.y, GODS[msg.colorB] ? GODS[msg.colorB].hex : 0xffffff);
       screenShakeAmount = Math.max(screenShakeAmount, 5);
+      break;
+
+    case "eliminated":
+      if (msg.godKey === chosenGod) {
+        screenShakeAmount = 30;
+        showBanner("💀 YOU HAVE BEEN ELIMINATED!", "#ff4444");
+      } else {
+        showBanner(`💀 ${GODS[msg.godKey]?.name || msg.godKey} eliminated!`, "#ff8800");
+      }
       break;
 
     case "peace_meeting":
@@ -1346,6 +2077,16 @@ function updateGodCardAvailability() {
 }
 
 // --- CHAT ---
+function showBanner(text, color) {
+  const banner = document.createElement("div");
+  banner.className = "game-banner";
+  banner.style.color = color || "#fff";
+  banner.textContent = text;
+  document.getElementById("game-screen").appendChild(banner);
+  setTimeout(() => { banner.classList.add("fade-out"); }, 2500);
+  setTimeout(() => { banner.remove(); }, 3500);
+}
+
 function displayChatMessage(godKey, text, isSystem) {
   const god = godKey ? GODS[godKey] : null;
   const div = document.createElement("div");
@@ -1555,14 +2296,34 @@ document.getElementById("power-btn").addEventListener("click", () => {
   if (cd > 0) return;
 
   if (chosenGod === "spirit") {
-    const gods = GOD_KEYS.filter((k) => k !== "spirit");
-    const choice = prompt("Shield which god? (water, fire, air, plant, electricity)");
-    if (choice && gods.includes(choice.toLowerCase().trim())) {
-      ws.send(JSON.stringify({ type: "use_power", targetGod: choice.toLowerCase().trim() }));
-    }
+    showShieldOverlay();
   } else {
     ws.send(JSON.stringify({ type: "use_power", targetX: myX, targetY: myY }));
   }
+});
+
+/** Show a modal for Spirit's shield target selection. */
+function showShieldOverlay() {
+  const overlay = document.getElementById("shield-overlay");
+  const btns = document.getElementById("shield-god-buttons");
+  btns.innerHTML = "";
+  const gods = GOD_KEYS.filter(function(k) { return k !== "spirit"; });
+  for (const key of gods) {
+    const god = GODS[key];
+    const btn = document.createElement("button");
+    btn.className = "spirit-pick-btn";
+    btn.textContent = god.icon + " " + god.name;
+    btn.addEventListener("click", function() {
+      ws.send(JSON.stringify({ type: "use_power", targetGod: key }));
+      overlay.classList.add("hidden");
+    });
+    btns.appendChild(btn);
+  }
+  overlay.classList.remove("hidden");
+}
+
+document.getElementById("shield-cancel").addEventListener("click", function() {
+  document.getElementById("shield-overlay").classList.add("hidden");
 });
 
 // --- SHOP ---
@@ -1581,10 +2342,14 @@ function showShop() {
   container.innerHTML = "";
 
   const UPGRADES = {
-    troop_strength: { name: "Stronger Troops", costs: [10, 25, 50, 100], maxLevel: 4 },
-    troop_speed:    { name: "Faster Troops",   costs: [10, 25, 50, 100], maxLevel: 4 },
-    spawn_rate:     { name: "Faster Spawns",   costs: [15, 35, 60],      maxLevel: 3 },
-    base_defense:   { name: "Base Defense",    costs: [20, 40, 80],      maxLevel: 3 },
+    troop_strength: { name: "Stronger Troops", icon: "⚔️",  desc: "+20% damage per level",        costs: [10, 25, 50, 100], maxLevel: 4 },
+    troop_speed:    { name: "Faster Troops",   icon: "💨",  desc: "+15% move speed per level",     costs: [10, 25, 50, 100], maxLevel: 4 },
+    spawn_rate:     { name: "Faster Spawns",   icon: "🥚",  desc: "+1 troop per spawn tick",       costs: [15, 35, 60],      maxLevel: 3 },
+    base_defense:   { name: "Base Defense",    icon: "🛡️",  desc: "+3 defense when base attacked", costs: [20, 40, 80],      maxLevel: 3 },
+    troop_capacity: { name: "Bigger Army",     icon: "👥",  desc: "+5 max troops at base",         costs: [15, 30, 50, 80],  maxLevel: 4 },
+    gold_income:    { name: "Gold Mine",       icon: "💰",  desc: "+1 gold per income tick",       costs: [10, 20, 40],      maxLevel: 3 },
+    capture_speed:  { name: "Fast Capture",    icon: "🏁",  desc: "Capture points 25% faster",     costs: [20, 45, 75],      maxLevel: 3 },
+    power_cooldown: { name: "Quick Power",     icon: "⏱️",  desc: "-15% power cooldown",           costs: [25, 50, 90],      maxLevel: 3 },
   };
 
   const myGold = serverGold[chosenGod] || 0;
@@ -1599,20 +2364,34 @@ function showShop() {
     const item = document.createElement("div");
     item.className = "shop-item";
 
+    const iconEl = document.createElement("div");
+    iconEl.className = "shop-item-icon";
+    iconEl.textContent = upg.icon;
+
     const info = document.createElement("div");
     info.className = "shop-item-info";
     const nameEl = document.createElement("div");
     nameEl.className = "shop-item-name";
     nameEl.textContent = upg.name;
-    const levelEl = document.createElement("div");
-    levelEl.className = "shop-item-level";
-    levelEl.textContent = maxed ? `Level ${level} (MAX)` : `Level ${level} \u2192 ${level + 1}`;
+    const descEl = document.createElement("div");
+    descEl.className = "shop-item-desc";
+    descEl.textContent = upg.desc;
+
+    // Level pips
+    const pips = document.createElement("div");
+    pips.className = "shop-item-pips";
+    for (let i = 0; i < upg.maxLevel; i++) {
+      const pip = document.createElement("span");
+      pip.className = "shop-pip" + (i < level ? " filled" : "");
+      pips.appendChild(pip);
+    }
     info.appendChild(nameEl);
-    info.appendChild(levelEl);
+    info.appendChild(descEl);
+    info.appendChild(pips);
 
     const btn = document.createElement("button");
     btn.className = "shop-buy-btn";
-    btn.textContent = maxed ? "MAX" : `${cost} Gold`;
+    btn.textContent = maxed ? "MAX" : `${cost} 💰`;
     btn.disabled = maxed || !canAfford;
     if (!maxed) {
       btn.addEventListener("click", () => {
@@ -1621,6 +2400,7 @@ function showShop() {
       });
     }
 
+    item.appendChild(iconEl);
     item.appendChild(info);
     item.appendChild(btn);
     container.appendChild(item);
