@@ -1482,18 +1482,17 @@ function updateCamera3D() {
   const px = w2x(myX);
   const pz = w2z(myY);
   const elev = getElevation(myX, myY);
-  const camDist = 600;
-  const camHeight = 500 + elev;
-  const lookAhead = 100;
+  const camDist = 750;
+  const camHeight = 380 + elev;
 
   const targetX = px;
-  const targetZ = pz + camDist * 0.4;
+  const targetZ = pz + camDist * 0.45;
   const targetY = camHeight;
 
   camera.position.x += (targetX - camera.position.x) * 0.08;
   camera.position.y += (targetY - camera.position.y) * 0.08;
   camera.position.z += (targetZ - camera.position.z) * 0.08;
-  camera.lookAt(px, 10 + elev, pz - lookAhead);
+  camera.lookAt(px, 10 + elev, pz);
 
   // Screen shake
   if (screenShakeAmount > 0) {
